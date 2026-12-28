@@ -1,0 +1,262 @@
+<resources>
+    <string name="app_name">Vesper</string>
+    <string name="brand_wordmark">VESPER</string>
+
+    <!-- Home & Chat -->
+    <string name="home_status_ready">READY</string>
+    <string name="home_prompt_heading">How can I help you today?</string>
+    <string name="input_placeholder">Message Vesper...</string>
+
+    <!-- Active Voice Mode -->
+    <string name="voice_badge_live">LIVE</string>
+    <string name="voice_badge_connecting">CONNECTING</string>
+    <string name="voice_badge_reconnecting">RECONNECTING</string>
+    <string name="voice_badge_offline">OFFLINE</string>
+    <string name="call_connecting">Connecting...</string>
+    <string name="call_listening">Listening...</string>
+    <string name="call_thinking">Thinking...</string>
+    <string name="call_speaking">Speaking...</string>
+    <string name="call_reconnecting">Reconnecting...</string>
+    <string name="call_muted">Muted</string>
+    <string name="voice_sheet_title">Volume &amp; Speed</string>
+    <string name="voice_output_volume">Output Volume</string>
+    <string name="voice_speech_speed">Speech Speed</string>
+    <string name="voice_fgs_channel_name">VESPER Live Voice</string>
+    <string name="voice_fgs_title">VESPER Live Voice</string>
+    <string name="voice_fgs_end_call">End Call</string>
+    <string name="voice_fgs_paused">Paused for Confirmation</string>
+
+    <!-- Slide-Out Menu Drawer -->
+    <string name="drawer_new_chat">New Chat</string>
+    <string name="drawer_recent">Recent</string>
+    <string name="drawer_saved">Saved</string>
+    <string name="drawer_all">All</string>
+    <string name="drawer_empty_recent">No conversations yet</string>
+    <string name="drawer_selected_count">%1$d selected</string>
+    <string name="drawer_select_all">Select All</string>
+    <string name="drawer_deselect_all">Clear</string>
+    <string name="rename_chat_title">Rename Chat</string>
+    <string name="rename_chat_placeholder">Enter chat title</string>
+    <string name="chat_deleted_msg">Deleted chat</string>
+    <string name="chats_deleted_msg">Deleted %1$d chats</string>
+    <string name="delete_session_title">Delete conversation?</string>
+    <string name="delete_session_body">Remove \"%1$s\" from your recent history?</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_save">Save</string>
+
+    <!-- Settings, AI Hub & Sub-screens -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_ai_hub_subtitle">AI Provider &amp; Voice Studio</string>
+    <string name="ai_hub_title">AI Hub</string>
+    <string name="ai_hub_provider_title">AI Provider</string>
+    <string name="ai_hub_provider_subtitle">API Key, Model &amp; Persona</string>
+    <string name="ai_hub_voice_studio_title">Voice Studio</string>
+    <string name="ai_hub_voice_studio_subtitle">10 AI Voices</string>
+    <string name="ai_provider_title">AI Provider</string>
+    <string name="settings_direct_api">Direct API</string>
+    <string name="settings_custom_api">Custom API</string>
+    <string name="settings_base_url">Base URL</string>
+    <string name="settings_base_url_placeholder">https://your-endpoint.example.com</string>
+    <string name="settings_provider">Provider</string>
+    <string name="settings_api_key">API Key</string>
+    <string name="settings_model">Model</string>
+    <string name="settings_model_placeholder">Select or detect model</string>
+    <string name="settings_persona">Persona</string>
+    <string name="settings_save_connect">Save &amp; Connect</string>
+
+    <!-- Custom API / Add Provider -->
+    <string name="add_provider_title">Add Provider</string>
+    <string name="custom_optional">(Optional)</string>
+    <string name="custom_api_key_placeholder">Enter API key (optional...</string>
+    <string name="custom_base_url_placeholder">https://api.example.com/v1</string>
+    <string name="custom_model_id">Model ID</string>
+    <string name="custom_model_id_placeholder">Enter or discover Model ID</string>
+    <string name="custom_api_protocol">API Protocol</string>
+    <string name="custom_advanced_config">Advanced API Configuration</string>
+    <string name="custom_timeout_label">Request Timeout</string>
+    <string name="custom_voice_override_label">Voice / TTS Endpoint Override (Optional)</string>
+    <string name="custom_headers_label">Custom Headers</string>
+    <string name="custom_add_header">Add Header</string>
+    <string name="custom_test_button">Test</string>
+    <string name="custom_save_button">Save</string>
+    <string name="custom_update_button">Update</string>
+    <string name="custom_no_models_hint">Tap the cyan refresh icon above to discover models, or type a Model ID manually.</string>
+
+    <!-- Saved Providers & Failover -->
+    <string name="saved_providers_title">Saved Providers</string>
+    <string name="saved_providers_empty">No saved providers yet. Add a Direct API or Custom API above.</string>
+    <string name="editing_provider_label">Editing: %1$s</string>
+    <string name="action_update_provider">Update Provider</string>
+    <string name="action_undo">Undo</string>
+    <string name="provider_deleted_msg">Removed %1$s</string>
+    <string name="priority_badge">Priority %1$d</string>
+
+    <!-- Voice Studio -->
+    <string name="studio_title">Voice Studio</string>
+    <string name="studio_male">Male</string>
+    <string name="studio_female">Female</string>
+
+    <!-- Custom App & Permissions -->
+    <string name="custom_app_title">Custom App</string>
+    <string name="settings_custom_app_subtitle">Phone &amp; App Control</string>
+    <string name="permissions_title">Permissions</string>
+    <string name="permissions_summary_format">Control Status: %1$d / %2$d Active</string>
+    <string name="permissions_counter_format">%1$d / %2$d Granted</string>
+    <string name="permissions_grant_standard">Grant Standard Permissions</string>
+    <string name="permissions_section_core">Core Control Permissions</string>
+    <string name="permissions_section_runtime">Direct Action &amp; Hardware</string>
+    <string name="permissions_status_granted">Granted</string>
+    <string name="permissions_status_off">Off</string>
+    <string name="permissions_status_allow">Allow</string>
+    <string name="permissions_restricted_tip">If restricted, tap App Info → ⋮ (top-right) → Allow restricted settings. On Xiaomi / Redmi / POCO (MIUI 14 / HyperOS), this option appears at the bottom of the App Info screen.</string>
+    <string name="permissions_open_app_info">Open App Info</string>
+    <string name="permissions_open_shortcut">Open Permissions</string>
+    <string name="accessibility_service_label">VESPER Phone Control</string>
+    <string name="accessibility_service_description">Allows VESPER to read screen content, tap, swipe, scroll, and type inside apps when you ask it to automate a task.</string>
+    <string name="accessibility_service_summary">Voice-guided screen reading and gesture automation</string>
+    <string name="notification_service_label">VESPER Notification Access</string>
+    <string name="overlay_stop_button">STOP</string>
+    <string name="overlay_confirm_title">Confirm Action</string>
+    <string name="overlay_action_allow">Allow</string>
+    <string name="overlay_action_cancel">Cancel</string>
+    <string name="overlay_action_resume">Resume</string>
+    <string name="overlay_handover_title">Action Required</string>
+    <string name="overlay_channel_name">VESPER Phone Control</string>
+    <string name="overlay_notification_title">VESPER Control Active</string>
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_subtitle">Live service status &amp; task trace</string>
+    <string name="diagnostics_accessibility">Accessibility</string>
+    <string name="diagnostics_overlay">Overlay</string>
+    <string name="diagnostics_notifications">Notifications</string>
+    <string name="diagnostics_connected">Connected</string>
+    <string name="diagnostics_disconnected">Disconnected</string>
+    <string name="diagnostics_active">Active</string>
+    <string name="diagnostics_off">Off</string>
+    <string name="diagnostics_trace_title">Last Task Trace</string>
+    <string name="diagnostics_trace_empty">No automation tasks run yet.</string>
+    <string name="diagnostics_oem_helper">OEM Battery &amp; AutoStart Helper</string>
+    <string name="diagnostics_crash_title">Last Crash Report</string>
+    <string name="diagnostics_no_crashes">No crashes recorded.</string>
+    <string name="diagnostics_copy_button">Copy Diagnostics</string>
+    <string name="diagnostics_copied_msg">Sanitized diagnostics copied</string>
+    <string name="sound_cues_title">Sound Cues</string>
+    <string name="sound_cues_subtitle">Subtle earcons for mic ready &amp; task finish</string>
+    <string name="voice_fgs_in_call">Paused for Phone Call</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_back">Back</string>
+    <string name="cd_open_menu">Open menu</string>
+    <string name="cd_open_settings">Open Settings</string>
+    <string name="cd_ai_hub">Open AI Hub</string>
+    <string name="cd_custom_app">Open Custom App</string>
+    <string name="cd_voice_orb">Live voice orb</string>
+    <string name="cd_mute">Toggle mute</string>
+    <string name="cd_end_call">End voice session</string>
+    <string name="cd_volume_speed">Output volume and speech speed</string>
+    <string name="cd_attach_file">Attach image or file</string>
+    <string name="cd_remove_attachment">Remove attachment</string>
+    <string name="cd_start_voice">Start voice session</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_copy_reply">Copy reply</string>
+    <string name="cd_play_preview">Play voice preview</string>
+    <string name="cd_stop_preview">Stop voice preview</string>
+    <string name="cd_show_key">Toggle API key visibility</string>
+    <string name="cd_paste_key">Paste API key from clipboard</string>
+    <string name="cd_detect_models">Detect available models</string>
+    <string name="cd_open_model_list">Open discovered models list</string>
+    <string name="cd_remove_header">Remove header</string>
+    <string name="cd_pin_provider">Pin provider to failover chain</string>
+    <string name="cd_edit_provider">Edit saved provider</string>
+    <string name="cd_delete_provider">Delete saved provider</string>
+    <string name="cd_toggle_provider">Enable or disable provider</string>
+    <string name="cd_save_chat">Save or pin chat</string>
+    <string name="cd_rename_chat">Rename chat</string>
+    <string name="cd_delete_chat">Delete chat</string>
+    <string name="cd_bulk_select">Select chats to delete</string>
+    <string name="cd_toggle_recent">Toggle recent chats</string>
+    <string name="cd_dismiss">Dismiss</string>
+    <string name="cd_close">Close</string>
+
+    <!-- V2.0 Additions -->
+    <string name="qs_tile_label">VESPER Voice</string>
+    <string name="mode_fast">Fast</string>
+    <string name="mode_bg">BG</string>
+    <string name="mode_fast_hint">Instant local control + fast app launch</string>
+    <string name="mode_bg_hint">Safe background execution with handoff notices</string>
+
+    <!-- Privacy Shield -->
+    <string name="privacy_shield_title">Privacy Shield</string>
+    <string name="privacy_shield_subtitle_format">%1$d Protected Apps</string>
+    <string name="privacy_shield_search_hint">Search installed apps...</string>
+    <string name="privacy_shield_info">Protected apps are blocked from screen reads, screenshots, and taps.</string>
+    <string name="privacy_shield_default_badge">Sensitive</string>
+
+    <!-- Triggers & Quick Access -->
+    <string name="default_assistant_title">Set as Default Assistant</string>
+    <string name="default_assistant_subtitle">Open Voice Input settings</string>
+    <string name="floating_trigger_title">Floating Quick Trigger</string>
+    <string name="floating_trigger_subtitle">Draggable 48dp voice bubble over apps</string>
+
+    <!-- AI Hub Additions -->
+    <string name="ai_hub_personas_title">Personas</string>
+    <string name="ai_hub_personas_subtitle">Built-in &amp; custom advisors</string>
+    <string name="usage_card_title">Usage &amp; Vision Cap</string>
+    <string name="usage_chat_today">Chat Requests</string>
+    <string name="usage_voice_today">Voice Minutes</string>
+    <string name="usage_vision_today">Vision Shots</string>
+    <string name="usage_cap_label">Daily Vision Cap</string>
+    <string name="usage_cap_unlimited">Unlimited</string>
+
+    <!-- Settings V2.0 Additions -->
+    <string name="settings_memory_title">Memory</string>
+    <string name="settings_memory_subtitle_on">%1$d saved facts • Active</string>
+    <string name="settings_memory_subtitle_off">Paused</string>
+    <string name="settings_backup_title">Backup &amp; Restore</string>
+    <string name="settings_backup_subtitle">Encrypted .vesper archive</string>
+    <string name="settings_license_title">License &amp; Plan</string>
+    <string name="settings_about_title">About &amp; Updates</string>
+    <string name="settings_about_subtitle">Version %1$s • Check for Updates</string>
+
+    <!-- Memory Screen -->
+    <string name="memory_toggle_label">Use Memory in Replies</string>
+    <string name="memory_add_button">Add Memory</string>
+    <string name="memory_clear_all">Clear All</string>
+    <string name="memory_empty">No saved memories yet. VESPER stores up to 12 key facts per prompt.</string>
+
+    <!-- Persona Builder -->
+    <string name="persona_builder_title">Personas</string>
+    <string name="persona_create_title">Create Persona</string>
+    <string name="persona_edit_title">Edit Persona</string>
+    <string name="persona_name_label">Name</string>
+    <string name="persona_role_label">Role / Expertise</string>
+    <string name="persona_tone_label">Tone</string>
+    <string name="persona_instructions_label">Custom Instructions</string>
+    <string name="persona_built_in_badge">Built-in</string>
+    <string name="persona_custom_badge">Custom</string>
+
+    <!-- Backup & Restore -->
+    <string name="backup_title">Backup &amp; Restore</string>
+    <string name="backup_password_label">Encryption Password</string>
+    <string name="backup_include_keys">Include API Keys</string>
+    <string name="backup_export_button">Export .vesper</string>
+    <string name="backup_import_button">Restore .vesper</string>
+
+    <!-- License Screen -->
+    <string name="license_title">License &amp; Plan</string>
+    <string name="license_key_label">License Key</string>
+    <string name="license_key_placeholder">VSP-XXXX-XXXX-XXXX</string>
+    <string name="license_activate_button">Activate License</string>
+    <string name="license_deactivate_button">Deactivate License</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_finish">Start Using VESPER</string>
+
+    <!-- Updates -->
+    <string name="update_dialog_title">Update Available</string>
+    <string name="update_download_install">Download &amp; Install</string>
+    <string name="update_later">Later</string>
+</resources>

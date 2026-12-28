@@ -1,0 +1,6 @@
+{
+  "name": "Vesper",
+  "description": "Real-time Voice-to-Voice executive AI assistant powered by streaming API voices with 10 distinct personas, automatic barge-in, and secure on-device key vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

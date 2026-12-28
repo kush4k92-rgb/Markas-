@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="navy_bg">#FF080E1A</color>
+    <color name="slate_surface">#FF101828</color>
+    <color name="neon_cyan">#FF32DFF5</color>
+    <color name="electric_blue">#FF007BFF</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
