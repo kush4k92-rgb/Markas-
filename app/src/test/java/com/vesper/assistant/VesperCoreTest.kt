@@ -956,8 +956,8 @@ class VesperCoreTest {
     @Test
     fun v22CoreReliabilityGuardsWork() {
         // 1. Fast planner timeouts & live model selector
-        assertEquals(4L, ProviderRouter.FAST_PLANNER_CONNECT_TIMEOUT_SEC)
-        assertEquals(6L, ProviderRouter.FAST_PLANNER_READ_TIMEOUT_SEC)
+        assertEquals(6L, ProviderRouter.FAST_PLANNER_CONNECT_TIMEOUT_SEC)
+        assertEquals(15L, ProviderRouter.FAST_PLANNER_READ_TIMEOUT_SEC)
         val discoveredLive = listOf(
             com.vesper.assistant.core.config.VerifiedLiveModel(
                 modelId = "gemini-2.5-flash-native-audio-preview-12-2025",
@@ -1023,7 +1023,7 @@ class VesperCoreTest {
 
         // 5. WindowNodeExtractor depth/node limits & PiP filtering
         assertEquals(25, com.vesper.assistant.core.phone_control.WindowNodeExtractor.MAX_TREE_DEPTH)
-        assertEquals(350, com.vesper.assistant.core.phone_control.WindowNodeExtractor.MAX_VISITED_NODES)
+        assertEquals(800, com.vesper.assistant.core.phone_control.WindowNodeExtractor.MAX_VISITED_NODES)
         assertTrue(
             com.vesper.assistant.core.phone_control.WindowNodeExtractor.isWindowTooSmallPiP(
                 windowWidthPx = 300,
@@ -1038,5 +1038,217 @@ class VesperCoreTest {
                 pkg = "com.android.permissioncontroller"
             )
         )
+    }
+
+    @Test
+    fun v23SpeechTimeAndMultilingualRoutingWork() {
+        val norm = com.vesper.assistant.core.phone_control.SpeechNormalizer
+        // Colon preservation
+        assertTrue(norm.normalizeForIntent("Set alarm for 7:30").contains("7:30"))
+        assertTrue(norm.normalizeForIntent("Alarm at 07:30 PM").contains("07:30 pm"))
+        assertTrue(norm.normalizeForIntent("Wake me at 18:45").contains("18:45"))
+
+        // Time expression parsing (English + Hindi/Hinglish)
+        assertEquals(7 to 30, norm.parseTimeExpression("alarm 7:30"))
+        assertEquals(19 to 30, norm.parseTimeExpression("07:30 PM"))
+        assertEquals(18 to 45, norm.parseTimeExpression("18:45"))
+        assertEquals(7 to 30, norm.parseTimeExpression("saade saat baje"))
+        assertEquals(7 to 45, norm.parseTimeExpression("paune aath baje"))
+        assertEquals(6 to 15, norm.parseTimeExpression("sawa che baje"))
+        assertEquals(7 to 30, norm.parseTimeExpression("7 bajkar 30 minute"))
+        assertEquals(1 to 30, norm.parseTimeExpression("dedh baje"))
+        assertEquals(2 to 30, norm.parseTimeExpression("dhai baje"))
+
+        // Devanagari torch & music normalization
+        assertEquals("torch off karo", norm.normalizeForIntent("टॉर्च बंद करो"))
+        assertEquals("music pause", norm.normalizeForIntent("गाना बंद करो"))
+        assertEquals("torch on karo", norm.normalizeForIntent("बत्ती जलाओ"))
+    }
+
+    @Test
+    fun v23PhotoVsGalleryVsVisualQuestionAndMusicCoexistenceWork() {
+        val guard = com.vesper.assistant.core.phone_control.IntentGuard
+        val router = com.vesper.assistant.core.phone_control.OfflineCommandRouter
+        val norm = com.vesper.assistant.core.phone_control.SpeechNormalizer
+
+        // Pure visual Q&A stays conversational, NOT photo action
+        assertTrue(guard.isPureVisualQuestion("Is photo me kya likha hai?"))
+        assertFalse(guard.isPhotoActionIntent("Is photo me kya likha hai?"))
+        assertEquals(
+            com.vesper.assistant.core.phone_control.IntentRoute.NON_ACTION,
+            guard.route("Is photo me kya likha hai?")
+        )
+        assertNull(router.parsePhotoCommand(norm.normalizeForIntent("Is photo me kya likha hai?")))
+
+        // Actionable photo / camera / gallery commands route distinctly
+        assertTrue(router.parsePhotoCommand(norm.normalizeForIntent("take a selfie")) is com.vesper.assistant.core.phone_control.ParsedPhotoCommand.Capture)
+        assertEquals(
+            "front",
+            (router.parsePhotoCommand(norm.normalizeForIntent("selfie lo")) as com.vesper.assistant.core.phone_control.ParsedPhotoCommand.Capture).lens
+        )
+        assertTrue(router.parsePhotoCommand(norm.normalizeForIntent("switch to front camera")) is com.vesper.assistant.core.phone_control.ParsedPhotoCommand.SwitchLens)
+        assertTrue(router.parsePhotoCommand(norm.normalizeForIntent("gallery me aaj ki photo dikhao")) is com.vesper.assistant.core.phone_control.ParsedPhotoCommand.SearchGallery)
+        assertTrue(router.parsePhotoCommand(norm.normalizeForIntent("share latest photo on whatsapp")) is com.vesper.assistant.core.phone_control.ParsedPhotoCommand.SharePhoto)
+        assertTrue(router.parsePhotoCommand(norm.normalizeForIntent("edit latest photo")) is com.vesper.assistant.core.phone_control.ParsedPhotoCommand.EditPhoto)
+
+        // Photo never hijacks parseOpenAppQuery
+        assertNull(router.parseOpenAppQuery(norm.normalizeForIntent("open photo")))
+
+        // Music coexistence: explicit media/device controls parse even when music plays
+        assertEquals(com.vesper.assistant.core.phone_control.MediaAction.PAUSE, router.parseMediaAction(norm.normalizeForIntent("pause")))
+        assertEquals(com.vesper.assistant.core.phone_control.MediaAction.PAUSE, router.parseMediaAction(norm.normalizeForIntent("stop music")))
+        assertEquals(com.vesper.assistant.core.phone_control.MediaAction.PAUSE, router.parseMediaAction(norm.normalizeForIntent("गाना बंद करो")))
+        assertEquals(com.vesper.assistant.core.phone_control.MediaAction.NEXT, router.parseMediaAction(norm.normalizeForIntent("next song")))
+        assertEquals("media" to 50, router.parseVolumeCommand(norm.normalizeForIntent("volume 50%")))
+        assertEquals(true, router.parseFlashlight(norm.normalizeForIntent("torch on")))
+
+        // Out-of-range brightness / volume rejected
+        assertNull(router.parseBrightnessPercent(norm.normalizeForIntent("brightness 150%")))
+        assertNull(router.parseBrightnessPercent(norm.normalizeForIntent("brightness -20%")))
+        assertNull(router.parseVolumeCommand(norm.normalizeForIntent("volume 150%")))
+        assertNull(router.parseVolumeCommand(norm.normalizeForIntent("volume -20%")))
+    }
+
+    @Test
+    fun v23MultiStepDedupeAppMatchOutcomeAndGuardsWork() {
+        val guard = com.vesper.assistant.core.phone_control.IntentGuard
+
+        // 1. Multi-step Hinglish/English connector splitting
+        val split1 = guard.extractMultiStepParts("YouTube open karo aur lo-fi song bajao")
+        assertEquals("youtube", split1?.targetApp)
+        assertTrue(split1?.goal?.contains("lo-fi") == true)
+
+        val split2 = guard.extractMultiStepParts("WhatsApp open karke Rahul ko hello bhejo")
+        assertEquals("whatsapp", split2?.targetApp)
+        assertTrue(split2?.goal?.contains("rahul") == true)
+
+        val split3 = guard.extractMultiStepParts("open chrome then search weather")
+        assertEquals("chrome", split3?.targetApp)
+        assertTrue(split3?.goal?.contains("weather") == true)
+
+        // 2. CommandDeduplicator lock release on FAILED/CANCELLED vs keep on IN_FLIGHT/SUCCEEDED
+        var fakeTime = 10_000L
+        val dedupe = com.vesper.assistant.core.phone_control.CommandDeduplicator(clockMs = { fakeTime })
+        assertEquals(
+            com.vesper.assistant.core.phone_control.DedupeDecision.ALLOW,
+            dedupe.evaluateAndAcquire("open_app", "YouTube")
+        )
+        assertEquals(
+            com.vesper.assistant.core.phone_control.DedupeDecision.SKIP_DUPLICATE,
+            dedupe.evaluateAndAcquire("open_app", "YouTube")
+        )
+        // Upgrade rule: open_app -> automate_app_task still upgrades!
+        assertEquals(
+            com.vesper.assistant.core.phone_control.DedupeDecision.UPGRADE_TO_MULTI_STEP,
+            dedupe.evaluateAndAcquire("automate_app_task", "YouTube", "play music")
+        )
+        // Failure immediately releases lock so retry runs without waiting 8s
+        dedupe.markOutcome("automate_app_task", "YouTube", "play music", com.vesper.assistant.core.phone_control.LockStatus.FAILED)
+        assertEquals(
+            com.vesper.assistant.core.phone_control.DedupeDecision.ALLOW,
+            dedupe.evaluateAndAcquire("automate_app_task", "YouTube", "play music")
+        )
+        // Cancellation also releases immediately
+        dedupe.markOutcome("automate_app_task", "YouTube", "play music", com.vesper.assistant.core.phone_control.LockStatus.CANCELLED)
+        assertEquals(
+            com.vesper.assistant.core.phone_control.DedupeDecision.ALLOW,
+            dedupe.evaluateAndAcquire("automate_app_task", "YouTube", "play music")
+        )
+        // SUCCEEDED keeps lock active inside window
+        dedupe.markOutcome("automate_app_task", "YouTube", "play music", com.vesper.assistant.core.phone_control.LockStatus.SUCCEEDED)
+        fakeTime = 12_000L
+        assertEquals(
+            com.vesper.assistant.core.phone_control.DedupeDecision.SKIP_DUPLICATE,
+            dedupe.evaluateAndAcquire("automate_app_task", "YouTube", "play music")
+        )
+
+        // 3. PhoneControlTools.matchAppCandidates strict scoring & disambiguation
+        val apps = listOf(
+            com.vesper.assistant.core.phone_control.PhoneControlTools.AppCandidate("WhatsApp", "com.whatsapp"),
+            com.vesper.assistant.core.phone_control.PhoneControlTools.AppCandidate("WhatsApp Business", "com.whatsapp.w4b"),
+            com.vesper.assistant.core.phone_control.PhoneControlTools.AppCandidate("Photos", "com.google.android.apps.photos"),
+            com.vesper.assistant.core.phone_control.PhoneControlTools.AppCandidate("Gallery", "com.miui.gallery"),
+            com.vesper.assistant.core.phone_control.PhoneControlTools.AppCandidate("YouTube", "com.google.android.youtube")
+        )
+        val exactWa = com.vesper.assistant.core.phone_control.PhoneControlTools.matchAppCandidates("WhatsApp", apps)
+        assertTrue(exactWa is com.vesper.assistant.core.phone_control.AppLookupResult.Unique)
+        assertEquals("com.whatsapp", (exactWa as com.vesper.assistant.core.phone_control.AppLookupResult.Unique).candidate.packageName)
+
+        val ambigWa = com.vesper.assistant.core.phone_control.PhoneControlTools.matchAppCandidates("whats", apps)
+        assertTrue(ambigWa is com.vesper.assistant.core.phone_control.AppLookupResult.Ambiguous)
+
+        val fuzzyYt = com.vesper.assistant.core.phone_control.PhoneControlTools.matchAppCandidates("youtbe", apps)
+        assertTrue(fuzzyYt is com.vesper.assistant.core.phone_control.AppLookupResult.Unique)
+        assertEquals("com.google.android.youtube", (fuzzyYt as com.vesper.assistant.core.phone_control.AppLookupResult.Unique).candidate.packageName)
+
+        val weakMiss = com.vesper.assistant.core.phone_control.PhoneControlTools.matchAppCandidates("xyzzqwert", apps)
+        assertTrue(weakMiss is com.vesper.assistant.core.phone_control.AppLookupResult.NotFound)
+
+        // 4. validatePercentRange strict bounds
+        assertTrue(com.vesper.assistant.core.phone_control.PhoneControlTools.validatePercentRange(0))
+        assertTrue(com.vesper.assistant.core.phone_control.PhoneControlTools.validatePercentRange(100))
+        assertFalse(com.vesper.assistant.core.phone_control.PhoneControlTools.validatePercentRange(150))
+        assertFalse(com.vesper.assistant.core.phone_control.PhoneControlTools.validatePercentRange(-20))
+
+        // 5. isOutcomeStrictlyVerified gates TASK_DONE vs TASK_ERROR
+        assertTrue(
+            com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(
+                com.vesper.assistant.core.phone_control.PhoneControlOutcome(true, "Opened YouTube.")
+            )
+        )
+        assertFalse(
+            com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(
+                com.vesper.assistant.core.phone_control.PhoneControlOutcome(true, "Failed to open YouTube.")
+            )
+        )
+        assertFalse(
+            com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(
+                com.vesper.assistant.core.phone_control.PhoneControlOutcome(true, "Opened Internet settings — please confirm or toggle Wi-Fi on screen.")
+            )
+        )
+
+        // 6. AutomationGuards Play Store " of ", YouTube player evidence (no bare comments), short-label forbidden check
+        val playOf = com.vesper.assistant.core.phone_control.AutomationGuards.evaluateDeterministicCompletion(
+            packageName = "com.android.vending",
+            goal = "install spotify",
+            nodeTexts = listOf("Spotify", "12 MB of 45 MB", "Cancel")
+        )
+        assertTrue(playOf is com.vesper.assistant.core.phone_control.PlannedStepAction.Done)
+
+        val ytBareComments = com.vesper.assistant.core.phone_control.AutomationGuards.evaluateDeterministicCompletion(
+            packageName = "com.google.android.youtube",
+            goal = "play lo-fi music",
+            nodeTexts = listOf("Home", "Shorts", "Comments")
+        )
+        assertNull(ytBareComments)
+
+        val ytMinimize = com.vesper.assistant.core.phone_control.AutomationGuards.evaluateDeterministicCompletion(
+            packageName = "com.google.android.youtube",
+            goal = "play lo-fi music",
+            nodeTexts = listOf("Minimize", "Pause video")
+        )
+        assertTrue(ytMinimize is com.vesper.assistant.core.phone_control.PlannedStepAction.Done)
+
+        assertNull(
+            com.vesper.assistant.core.phone_control.AutomationGuards.checkForbiddenButton(
+                targetLabel = "Lo-Fi Study • Share • Save • Download",
+                packageName = "com.google.android.youtube",
+                goal = "play lo-fi"
+            )
+        )
+        assertTrue(
+            com.vesper.assistant.core.phone_control.AutomationGuards.checkForbiddenButton(
+                targetLabel = "Share",
+                packageName = "com.google.android.youtube",
+                goal = "play lo-fi"
+            ) != null
+        )
+
+        // 7. WindowNodeExtractor recycle guard & same-app fingerprint change detection
+        assertFalse(com.vesper.assistant.core.phone_control.WindowNodeExtractor.shouldRecycleNode(33))
+        assertTrue(com.vesper.assistant.core.phone_control.WindowNodeExtractor.shouldRecycleNode(32))
+        val fp1 = com.vesper.assistant.core.phone_control.WindowNodeExtractor.computeScreenFingerprint("com.whatsapp", listOf("Chats", "Search"), 6)
+        val fp2 = com.vesper.assistant.core.phone_control.WindowNodeExtractor.computeScreenFingerprint("com.whatsapp", listOf("Delete chat?", "Cancel", "Delete"), 3)
+        assertTrue(fp1 != fp2)
     }
 }

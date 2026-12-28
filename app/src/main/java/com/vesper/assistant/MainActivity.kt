@@ -123,6 +123,14 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(VesperAssistActivity.EXTRA_START_VOICE_DIRECT)
             pendingVoiceTrigger.value = true
         }
+        val pendingBg = com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore
+            .extractFromIntent(this, intent)
+        if (com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore.shouldConsume(pendingBg) && pendingBg != null) {
+            com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore.markConsumed(this, pendingBg.id)
+            intent?.removeExtra(com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore.EXTRA_PENDING_COMMAND_ID)
+            intent?.removeExtra(com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore.EXTRA_ORIGINAL_COMMAND)
+            viewModel.executePendingBackgroundCommand(pendingBg)
+        }
     }
 }
 

@@ -229,8 +229,8 @@ class ProviderRouter(
 
     companion object {
         const val DEFAULT_COOLDOWN_MS = 120_000L // 2 minutes
-        const val FAST_PLANNER_CONNECT_TIMEOUT_SEC = 4L
-        const val FAST_PLANNER_READ_TIMEOUT_SEC = 6L
+        const val FAST_PLANNER_CONNECT_TIMEOUT_SEC = 6L
+        const val FAST_PLANNER_READ_TIMEOUT_SEC = 15L
 
         /**
          * Resolves a verified bidirectional Live Voice model & API version from ModelDetector results,

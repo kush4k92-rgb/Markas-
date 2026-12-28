@@ -235,6 +235,15 @@ class GeminiLiveEngine(
             delay(SETUP_TIMEOUT_MS)
             if (!isStopped.get() && !isSetupComplete.get()) {
                 val cfg = activeConfig
+                if (cfg != null && includeSessionFeaturesOnSetup.get() && retriedWithoutSessionFeatures.compareAndSet(false, true)) {
+                    Log.w(TAG, "Gemini Live setup timed out with optional session features. Retrying with tools intact.")
+                    includeSessionFeaturesOnSetup.set(false)
+                    sessionResumptionHandle = null
+                    try { webSocket?.close(1000, "Retry without session features") } catch (_: Exception) {}
+                    webSocket = null
+                    connectWebSocket(cfg)
+                    return@launch
+                }
                 if (cfg != null && includeToolsOnSetup.get() && retriedWithoutTools.compareAndSet(false, true)) {
                     includeToolsOnSetup.set(false)
                     try { webSocket?.close(1000, "Retry without tools") } catch (_: Exception) {}
@@ -275,11 +284,21 @@ class GeminiLiveEngine(
             val err = root.optJSONObject("error")
             val code = err?.optInt("code", 0) ?: 0
             val msg = err?.optString("message").orEmpty().ifBlank { "Voice API error." }
-            if (!isSetupComplete.get() && code in listOf(400, 1007, 1008) &&
-                includeToolsOnSetup.get() && retriedWithoutTools.compareAndSet(false, true)
-            ) {
+            if (!isSetupComplete.get() && code in listOf(400, 1007, 1008)) {
                 val cfg = activeConfig
-                if (cfg != null) {
+                if (cfg != null && includeSessionFeaturesOnSetup.get() && retriedWithoutSessionFeatures.compareAndSet(false, true)) {
+                    Log.w(TAG, "Gemini Live error frame before setupComplete (code=$code): $msg. Dropping optional session features first; keeping tools.")
+                    includeSessionFeaturesOnSetup.set(false)
+                    sessionResumptionHandle = null
+                    try { webSocket?.close(1000, "Retry without session features") } catch (_: Exception) {}
+                    webSocket = null
+                    scope.launch {
+                        delay(150L)
+                        if (!isStopped.get()) connectWebSocket(cfg)
+                    }
+                    return
+                }
+                if (cfg != null && includeToolsOnSetup.get() && retriedWithoutTools.compareAndSet(false, true)) {
                     Log.w(TAG, "Gemini Live error frame before setupComplete (code=$code): $msg. Retrying once without tools.")
                     includeToolsOnSetup.set(false)
                     try { webSocket?.close(1000, "Retry without tools") } catch (_: Exception) {}

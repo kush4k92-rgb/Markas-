@@ -74,7 +74,7 @@ android {
   }
   packaging {
     resources {
-      excludes += setOf(".aistudio/**", "public/**")
+      excludes += setOf(".aistudio/**", "public/**", "public/assets/**")
     }
   }
 }

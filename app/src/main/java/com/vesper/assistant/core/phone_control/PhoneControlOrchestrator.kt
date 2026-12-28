@@ -47,6 +47,17 @@ class PhoneControlOrchestrator private constructor(
     @Volatile
     private var pendingTask: PendingTaskState? = null
 
+    private data class PendingAppChoice(
+        val candidates: List<PhoneControlTools.AppCandidate>,
+        val createdAtMs: Long = System.currentTimeMillis()
+    ) {
+        fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+            nowMs - createdAtMs > PendingTaskState.DEFAULT_TTL_MS
+    }
+
+    @Volatile
+    private var pendingAppChoice: PendingAppChoice? = null
+
     private val _state = MutableStateFlow(AutomationState.IDLE)
     val state: StateFlow<AutomationState> = _state.asStateFlow()
 
@@ -77,6 +88,8 @@ class PhoneControlOrchestrator private constructor(
     fun emergencyStop(reason: String = "Stopped by user.") {
         _state.value = AutomationState.CANCELLING
         pendingTask = null
+        pendingAppChoice = null
+        deduplicator.clear()
         activeTaskJob?.cancel()
         activeTaskJob = null
         engine.stopCurrentTask()
@@ -115,6 +128,17 @@ class PhoneControlOrchestrator private constructor(
             return PhoneControlOutcome(false, "")
         }
 
+        // Check active multi-turn app disambiguation (e.g. WhatsApp vs WhatsApp Business)
+        resolvePendingAppChoice(raw)?.let { chosenApp ->
+            pendingAppChoice = null
+            return runWithSingleFlight("open_app:${chosenApp.packageName}") {
+                val res = PhoneControlTools.openAppVerified(appContext, chosenApp.label)
+                recordTrace(0, "open_app:choice", res.message, res.verified)
+                playOutcomeCue(res.verified)
+                PhoneControlOutcome(res.verified, res.message, res.missingPermission != null)
+            }
+        }
+
         // Check active multi-turn contact disambiguation
         resolvePendingDisambiguation(raw)?.let { resolved ->
             val (task, selected) = resolved
@@ -140,7 +164,19 @@ class PhoneControlOrchestrator private constructor(
                 isAssistantSpeaking = isAssistantSpeaking
             )?.let { routed ->
                 if (routed.needsForegroundInBg) {
-                    val launchIntent = android.content.Intent(appContext, com.vesper.assistant.MainActivity::class.java)
+                    val returnPkg = VesperAccessibilityService.currentPackageName.value.orEmpty()
+                        .takeIf { it.isNotBlank() && it != appContext.packageName }.orEmpty()
+                    val pending = PendingBackgroundCommandStore.createAndSave(
+                        context = appContext,
+                        originalCommand = raw,
+                        targetApp = routed.targetAppQuery.orEmpty(),
+                        returnPackage = returnPkg,
+                        executionMode = com.vesper.assistant.core.config.ExecutionMode.FAST
+                    )
+                    val launchIntent = PendingBackgroundCommandStore.attachToIntent(
+                        android.content.Intent(appContext, com.vesper.assistant.MainActivity::class.java),
+                        pending
+                    )
                     VesperControlOverlayService.postBgForegroundHandoffNotification(
                         context = appContext,
                         title = "Needs Foreground",
@@ -151,11 +187,23 @@ class PhoneControlOrchestrator private constructor(
                     return PhoneControlOutcome(true, "${routed.summary} Tap the notification to run & return.")
                 }
                 if (routed.actionName != "open_app") {
-                    deduplicator.recordExecution(routed.actionName, routed.targetAppQuery.orEmpty(), raw)
+                    deduplicator.recordExecution(
+                        routed.actionName,
+                        routed.targetAppQuery.orEmpty(),
+                        raw,
+                        status = if (routed.verified) LockStatus.SUCCEEDED else LockStatus.FAILED
+                    )
                 }
-                recordTrace(0, "offline:${routed.actionName}", routed.summary, true)
-                if (routed.actionName == "media_control") onMediaPlaybackStarted()
+                recordTrace(0, "offline:${routed.actionName}", routed.summary, routed.verified)
+                if (routed.actionName == "media_control" && routed.verified) onMediaPlaybackStarted()
+                if (!routed.verified) playOutcomeCue(false)
                 return PhoneControlOutcome(true, routed.summary)
+            }
+
+            // Handle suspendable Photo / Camera / Gallery local commands
+            val normalizedForPhoto = SpeechNormalizer.normalizeForIntent(raw)
+            OfflineCommandRouter.parsePhotoCommand(normalizedForPhoto)?.let { photoCmd ->
+                return executeParsedPhotoCommand(photoCmd, attachedUri = null)
             }
         }
 
@@ -167,13 +215,19 @@ class PhoneControlOrchestrator private constructor(
             }
             return runWithSingleFlight("connectivity:${cmd.target}") {
                 val res = PhoneControlTools.toggleConnectivity(appContext, cmd.target, cmd.turnOn)
-                recordTrace(0, "connectivity", res.message, res.success)
+                deduplicator.markOutcome(
+                    "toggle_connectivity",
+                    cmd.target.name,
+                    cmd.turnOn?.toString().orEmpty(),
+                    if (res.verified) LockStatus.SUCCEEDED else LockStatus.FAILED
+                )
+                recordTrace(0, "connectivity", res.message, res.verified)
                 PhoneControlOutcome(true, res.message, res.missingPermission != null)
             }
         }
 
         // Fast "open <app> and <goal>" -> multi-step
-        PhoneControlEngine.parseOpenAndAct(raw)?.let { (appName, goal) ->
+        IntentGuard.extractMultiStepParts(raw)?.let { (appName, goal) ->
             return runMultiStepInOrchestrator(
                 appName = appName,
                 goal = goal,
@@ -187,21 +241,35 @@ class PhoneControlOrchestrator private constructor(
         // Plain "open <app>" (English + simple Hinglish "kholo")
         val openEn = Regex("""^(?:please\s+)?(?:open|launch|start)\s+([a-zA-Z0-9 .+\-]{2,36})$""", RegexOption.IGNORE_CASE)
             .find(raw)
-        val openHi = Regex("""^([a-zA-Z0-9 .+\-]{2,36}?)\s+(?:open\s+karo|kholo|khol\s+do|chalu\s+karo)$""", RegexOption.IGNORE_CASE)
+        val openHi = Regex("""^([a-zA-Z0-9 .+\-]{2,36}?)\s+(?:open\s+karo|kholo|khol\s+do|chalu\s+karo|khol\s+da|khol\s+de)$""", RegexOption.IGNORE_CASE)
             .find(raw)
         val openMatch = openEn ?: openHi
         if (openMatch != null) {
             val targetApp = openMatch.groupValues[1].trim()
                 .removeSuffix(" app").removeSuffix(" please").trim()
             if (targetApp.isNotEmpty() && targetApp.lowercase(Locale.ROOT) !in NON_APP_WORDS) {
+                val apps = PhoneControlTools.indexInstalledApps(appContext)
+                val lookup = PhoneControlTools.matchAppCandidates(targetApp, apps)
+                if (lookup is AppLookupResult.Ambiguous) {
+                    pendingAppChoice = PendingAppChoice(lookup.candidates)
+                    val options = lookup.candidates.mapIndexed { idx, c -> "${idx + 1}. ${c.label}" }.joinToString("\n")
+                    return PhoneControlOutcome(true, "I found multiple apps for \"$targetApp\". Which one should I open?\n$options")
+                }
                 if (deduplicator.evaluateAndAcquire(CommandDeduplicator.ACTION_OPEN_APP, targetApp) == DedupeDecision.SKIP_DUPLICATE) {
                     return PhoneControlOutcome(true, "$targetApp is already opened.")
                 }
                 return runWithSingleFlight("open_app:$targetApp") {
                     val launchStart = System.currentTimeMillis()
-                    val res = PhoneControlTools.openApp(appContext, targetApp)
+                    val res = PhoneControlTools.openAppVerified(appContext, targetApp)
                     val launchMs = System.currentTimeMillis() - launchStart
-                    recordTrace(0, "open_app", "${res.message} (launchMs=$launchMs)", res.success)
+                    deduplicator.markOutcome(
+                        CommandDeduplicator.ACTION_OPEN_APP,
+                        targetApp,
+                        "",
+                        if (res.verified) LockStatus.SUCCEEDED else LockStatus.FAILED
+                    )
+                    recordTrace(0, "open_app", "${res.message} (launchMs=$launchMs)", res.verified)
+                    if (!res.verified) playOutcomeCue(false)
                     PhoneControlOutcome(true, res.message, res.missingPermission != null)
                 }
             }
@@ -270,14 +338,22 @@ class PhoneControlOrchestrator private constructor(
                     )
                 }
                 val startMs = System.currentTimeMillis()
-                val deferred = kotlinx.coroutines.CompletableDeferred<ToolExecutionResult>()
-                orchestratorScope.launch {
-                    deferred.complete(PhoneControlTools.openApp(appContext, appName))
-                }
-                val res = deferred.await()
+                val res = PhoneControlTools.openAppVerified(appContext, appName)
                 val launchMs = System.currentTimeMillis() - startMs
-                recordTrace(0, "tool:open_app", "$appName -> ${res.message} (launchMs=$launchMs)", res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                deduplicator.markOutcome(
+                    CommandDeduplicator.ACTION_OPEN_APP,
+                    appName,
+                    "",
+                    if (res.verified) LockStatus.SUCCEEDED else LockStatus.FAILED
+                )
+                recordTrace(0, "tool:open_app", "$appName -> ${res.message} (launchMs=$launchMs)", res.verified)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    res.verified,
+                    buildVerifiedToolPayloadJson(if (res.verified) "completed" else "failed", res.verified, res.message),
+                    res.missingPermission != null
+                )
             }
             "read_current_screen" -> {
                 val includeShot = args.optBoolean("include_screenshot", false)
@@ -302,7 +378,20 @@ class PhoneControlOrchestrator private constructor(
                 }
                 val mode = com.vesper.assistant.core.config.ConfigRepository(appContext).config.value.executionMode
                 if (mode == com.vesper.assistant.core.config.ExecutionMode.BG) {
-                    val launchIntent = android.content.Intent(appContext, com.vesper.assistant.MainActivity::class.java)
+                    deduplicator.releaseLock(CommandDeduplicator.ACTION_MULTI_STEP, appName, goal)
+                    val returnPkg = VesperAccessibilityService.currentPackageName.value.orEmpty()
+                        .takeIf { it.isNotBlank() && it != appContext.packageName }.orEmpty()
+                    val pending = PendingBackgroundCommandStore.createAndSave(
+                        context = appContext,
+                        originalCommand = "open $appName and $goal",
+                        targetApp = appName,
+                        returnPackage = returnPkg,
+                        executionMode = com.vesper.assistant.core.config.ExecutionMode.FAST
+                    )
+                    val launchIntent = PendingBackgroundCommandStore.attachToIntent(
+                        android.content.Intent(appContext, com.vesper.assistant.MainActivity::class.java),
+                        pending
+                    )
                     VesperControlOverlayService.postBgForegroundHandoffNotification(
                         context = appContext,
                         title = "Needs Foreground • $appName",
@@ -313,7 +402,7 @@ class PhoneControlOrchestrator private constructor(
                         request.callId,
                         request.name,
                         false,
-                        "BG mode active: this action needs foreground UI in $appName. Posted a Run & Return notification."
+                        buildVerifiedToolPayloadJson("needs_foreground", false, "BG mode active: posted a Run & Return notification for $appName.")
                     )
                 }
                 val effectiveGoal = if (decision == DedupeDecision.UPGRADE_TO_MULTI_STEP) {
@@ -336,12 +425,20 @@ class PhoneControlOrchestrator private constructor(
                     resolveApiKey = resolveApiKey,
                     onAutomationPauseChanged = onAutomationPauseChanged
                 )
-                val verified = outcome.handled && !outcome.needsPermissionsShortcut &&
-                    !outcome.responseText.contains("failed", ignoreCase = true) &&
-                    !outcome.responseText.contains("couldn't", ignoreCase = true) &&
-                    !outcome.responseText.contains("unable", ignoreCase = true) &&
-                    !outcome.responseText.contains("locked", ignoreCase = true)
-                ToolCallResult(request.callId, request.name, verified, outcome.responseText, outcome.needsPermissionsShortcut)
+                val verified = isOutcomeStrictlyVerified(outcome)
+                deduplicator.markOutcome(
+                    CommandDeduplicator.ACTION_MULTI_STEP,
+                    appName,
+                    goal,
+                    if (verified) LockStatus.SUCCEEDED else LockStatus.FAILED
+                )
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    verified,
+                    buildVerifiedToolPayloadJson(if (verified) "completed" else "failed", verified, outcome.responseText),
+                    outcome.needsPermissionsShortcut
+                )
             }
             "make_call" -> {
                 val query = args.optString("contact_or_number").trim()
@@ -492,10 +589,111 @@ class PhoneControlOrchestrator private constructor(
                     recordTrace(0, "tool:reply_notification", res.message, res.success)
                     PhoneControlOutcome(true, res.message, res.missingPermission != null)
                 }
-                ToolCallResult(request.callId, request.name, true, outcome.responseText, outcome.needsPermissionsShortcut)
+                ToolCallResult(request.callId, request.name, outcome.handled && !outcome.needsPermissionsShortcut, outcome.responseText, outcome.needsPermissionsShortcut)
+            }
+            "capture_photo" -> {
+                val lens = args.optString("lens", "back")
+                val autoShutter = args.optBoolean("auto_shutter", true)
+                val res = PhotoCameraTools.capturePhoto(appContext, lens, autoShutter)
+                recordTrace(0, "tool:capture_photo", res.message, res.verified)
+                playOutcomeCue(res.verified)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    res.verified,
+                    buildVerifiedToolPayloadJson(res.status, res.verified, res.message),
+                    res.missingPermission != null
+                )
+            }
+            "switch_camera_lens" -> {
+                val lens = args.optString("lens", "front")
+                val res = PhotoCameraTools.switchCameraLens(appContext, lens)
+                recordTrace(0, "tool:switch_camera_lens", res.message, res.verified)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    res.verified,
+                    buildVerifiedToolPayloadJson(res.status, res.verified, res.message),
+                    res.missingPermission != null
+                )
+            }
+            "search_gallery_photos" -> {
+                val query = args.optString("query", "latest")
+                val limit = args.optInt("limit", 5)
+                val res = PhotoCameraTools.searchGalleryPhotos(appContext, query, limit)
+                recordTrace(0, "tool:search_gallery_photos", res.message, res.verified)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    res.verified,
+                    buildVerifiedToolPayloadJson(res.status, res.verified, res.message),
+                    res.missingPermission != null
+                )
+            }
+            "select_and_share_photo" -> {
+                val query = args.optString("query", "latest")
+                val targetApp = args.optString("target_app", "")
+                val recipient = args.optString("recipient", "")
+                val res = PhotoCameraTools.selectAndSharePhoto(
+                    context = appContext,
+                    query = query,
+                    targetApp = targetApp,
+                    recipient = recipient,
+                    confirmFn = { title, detail ->
+                        VesperControlOverlayService.requestConfirmation(appContext, title, detail, timeoutMs = CONFIRMATION_TIMEOUT_MS)
+                    }
+                )
+                recordTrace(0, "tool:select_and_share_photo", res.message, res.verified)
+                playOutcomeCue(res.verified)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    res.verified,
+                    buildVerifiedToolPayloadJson(res.status, res.verified, res.message),
+                    res.missingPermission != null
+                )
+            }
+            "open_photo_for_editing" -> {
+                val query = args.optString("query", "latest")
+                val res = PhotoCameraTools.openPhotoForEditing(appContext, query)
+                recordTrace(0, "tool:open_photo_for_editing", res.message, res.verified)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    res.verified,
+                    buildVerifiedToolPayloadJson(res.status, res.verified, res.message),
+                    res.missingPermission != null
+                )
             }
             else -> ToolCallResult(request.callId, request.name, false, "Unknown tool: ${request.name}")
         }
+    }
+
+    suspend fun executeParsedPhotoCommand(
+        cmd: ParsedPhotoCommand,
+        attachedUri: android.net.Uri?
+    ): PhoneControlOutcome = runWithSingleFlight("photo:${cmd.javaClass.simpleName}") {
+        val res = when (cmd) {
+            is ParsedPhotoCommand.Capture -> PhotoCameraTools.capturePhoto(appContext, cmd.lens, cmd.autoShutter)
+            is ParsedPhotoCommand.SwitchLens -> PhotoCameraTools.switchCameraLens(appContext, cmd.lens)
+            is ParsedPhotoCommand.SearchGallery -> PhotoCameraTools.searchGalleryPhotos(appContext, cmd.query)
+            is ParsedPhotoCommand.SharePhoto -> PhotoCameraTools.selectAndSharePhoto(
+                context = appContext,
+                query = cmd.query,
+                targetApp = cmd.targetApp,
+                recipient = cmd.recipient,
+                attachedUri = attachedUri,
+                confirmFn = { title, detail ->
+                    _state.value = AutomationState.AWAITING_CONFIRMATION
+                    refreshDiagnostics()
+                    VesperControlOverlayService.requestConfirmation(appContext, title, detail, timeoutMs = CONFIRMATION_TIMEOUT_MS)
+                }
+            )
+            is ParsedPhotoCommand.EditPhoto -> PhotoCameraTools.openPhotoForEditing(appContext, cmd.query, attachedUri)
+        }
+        recordTrace(0, "photo:${res.status}", res.message, res.verified)
+        playOutcomeCue(res.verified)
+        PhoneControlOutcome(true, res.message, res.missingPermission != null)
     }
 
     private suspend fun startContactTaskWithDisambiguation(
@@ -645,18 +843,40 @@ class PhoneControlOrchestrator private constructor(
                         refreshDiagnostics()
                     }
                 )
-                val soundEnabled = com.vesper.assistant.core.config.ConfigRepository(appContext).config.value.soundCuesEnabled
-                val cue = if (outcome.handled && !outcome.needsPermissionsShortcut) {
-                    com.vesper.assistant.core.voice_engine.CueType.TASK_DONE
-                } else {
-                    com.vesper.assistant.core.voice_engine.CueType.TASK_ERROR
-                }
-                com.vesper.assistant.core.voice_engine.AudioCuePlayer.playCue(appContext, cue, soundEnabled)
+                val verified = isOutcomeStrictlyVerified(outcome)
+                playOutcomeCue(verified)
                 outcome
             } finally {
                 releaseWakeLockSafely(wakeLock)
             }
         }
+    }
+
+    private fun playOutcomeCue(verified: Boolean) {
+        val soundEnabled = com.vesper.assistant.core.config.ConfigRepository(appContext).config.value.soundCuesEnabled
+        val cue = if (verified) {
+            com.vesper.assistant.core.voice_engine.CueType.TASK_DONE
+        } else {
+            com.vesper.assistant.core.voice_engine.CueType.TASK_ERROR
+        }
+        com.vesper.assistant.core.voice_engine.AudioCuePlayer.playCue(appContext, cue, soundEnabled)
+    }
+
+    private fun resolvePendingAppChoice(userReply: String): PhoneControlTools.AppCandidate? {
+        val current = pendingAppChoice ?: return null
+        if (current.isExpired()) {
+            pendingAppChoice = null
+            return null
+        }
+        val lower = userReply.trim().lowercase(Locale.ROOT)
+        val ordinal = when {
+            Regex("""\b(1|first|1st|one|pehla)\b""").containsMatchIn(lower) -> 0
+            Regex("""\b(2|second|2nd|two|dusra|doosra)\b""").containsMatchIn(lower) -> 1
+            Regex("""\b(3|third|3rd|three|teesra)\b""").containsMatchIn(lower) -> 2
+            else -> -1
+        }
+        if (ordinal in current.candidates.indices) return current.candidates[ordinal]
+        return current.candidates.firstOrNull { lower.contains(it.label.lowercase(Locale.ROOT)) }
     }
 
     private suspend fun runWithSingleFlight(
@@ -782,6 +1002,21 @@ class PhoneControlOrchestrator private constructor(
             return instance ?: synchronized(this) {
                 instance ?: PhoneControlOrchestrator(context.applicationContext).also { instance = it }
             }
+        }
+
+        /**
+         * Strict verification gate for TASK_DONE vs TASK_ERROR audio cues and truthful AI reporting.
+         */
+        fun isOutcomeStrictlyVerified(outcome: PhoneControlOutcome): Boolean {
+            if (!outcome.handled || outcome.needsPermissionsShortcut) return false
+            val msg = outcome.responseText.lowercase(Locale.ROOT)
+            val failureMarkers = listOf(
+                "failed", "couldn't", "could not", "unable", "locked", "stopped",
+                "cancelled", "canceled", "timed out", "timeout", "blocked",
+                "error", "not found", "disconnected", "permission is off", "handover",
+                "please confirm", "please toggle", "please unlock", "manual"
+            )
+            return failureMarkers.none { msg.contains(it) }
         }
 
         /**

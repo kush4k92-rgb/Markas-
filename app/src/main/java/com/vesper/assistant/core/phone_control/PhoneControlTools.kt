@@ -27,8 +27,15 @@ import java.util.Locale
 data class ToolExecutionResult(
     val success: Boolean,
     val message: String,
-    val missingPermission: String? = null
+    val missingPermission: String? = null,
+    val verified: Boolean = success
 )
+
+sealed interface AppLookupResult {
+    data class Unique(val candidate: PhoneControlTools.AppCandidate) : AppLookupResult
+    data class Ambiguous(val candidates: List<PhoneControlTools.AppCandidate>) : AppLookupResult
+    data object NotFound : AppLookupResult
+}
 
 sealed interface ContactLookupResult {
     data class Unique(val candidate: ContactCandidate) : ContactLookupResult
@@ -54,8 +61,8 @@ object PhoneControlTools {
         "chrome" to listOf("google chrome", "browser", "internet browser", "क्रोम"),
         "instagram" to listOf("insta", "ig", "इंस्टाग्राम", "इंस्टा"),
         "settings" to listOf("setting", "phone settings", "system settings", "सेटिंग", "सेटिंग्स"),
-        "camera" to listOf("cam", "photo", "कैमरा"),
-        "gallery" to listOf("photos", "google photos", "album", "गैलरी", "फोटो"),
+        "camera" to listOf("cam", "कैमरा"),
+        "gallery" to listOf("photos", "google photos", "album", "गैलरी"),
         "maps" to listOf("google maps", "map", "navigation", "मैप", "मैप्स"),
         "phone" to listOf("dialer", "call", "phone app", "फ़ोन", "फोन", "डायलर"),
         "messages" to listOf("sms", "text", "messaging", "मैसेज", "संदेश"),
@@ -123,94 +130,220 @@ object PhoneControlTools {
 
     fun openApp(context: Context, appQuery: String): ToolExecutionResult {
         val needle = appQuery.trim()
-        if (needle.isEmpty()) return ToolExecutionResult(false, "Please tell me which app to open.")
+        if (needle.isEmpty()) return ToolExecutionResult(false, "Please tell me which app to open.", verified = false)
 
         val candidates = indexInstalledApps(context)
-        val match = matchAppCandidate(query = needle, candidates = candidates)
-            ?: return ToolExecutionResult(false, "I couldn't find an installed app matching \"$needle\".")
+        val match = when (val lookup = matchAppCandidates(needle, candidates)) {
+            AppLookupResult.NotFound -> {
+                return ToolExecutionResult(false, "I couldn't find an installed app matching \"$needle\".", verified = false)
+            }
+            is AppLookupResult.Ambiguous -> {
+                val options = lookup.candidates.take(3).mapIndexed { i, c -> "${i + 1}. ${c.label}" }.joinToString("\n")
+                return ToolExecutionResult(
+                    success = false,
+                    message = "Multiple apps match \"$needle\". Which one should I open?\n$options",
+                    verified = false
+                )
+            }
+            is AppLookupResult.Unique -> lookup.candidate
+        }
 
         val launch = context.packageManager.getLaunchIntentForPackage(match.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            ?: return ToolExecutionResult(false, "Unable to launch ${match.label}.")
+            ?: return ToolExecutionResult(false, "Unable to launch ${match.label}.", verified = false)
 
         val launched = launchIntentSafely(context, launch)
-        return if (launched) {
-            ToolExecutionResult(true, "Opened ${match.label}.")
-        } else {
-            ToolExecutionResult(false, "Failed to open ${match.label}.")
+        if (!launched) {
+            return ToolExecutionResult(false, "Failed to open ${match.label}.", verified = false)
         }
+        val verified = verifyAppForegroundBlocking(context, match.packageName, timeoutMs = 2500L)
+        return if (verified) {
+            ToolExecutionResult(true, "Opened ${match.label}.", verified = true)
+        } else {
+            ToolExecutionResult(
+                success = false,
+                message = "Sent launch request for ${match.label}, but couldn't confirm it opened in the foreground.",
+                verified = false
+            )
+        }
+    }
+
+    suspend fun openAppVerified(context: Context, appQuery: String, timeoutMs: Long = 2500L): ToolExecutionResult {
+        val needle = appQuery.trim()
+        if (needle.isEmpty()) return ToolExecutionResult(false, "Please tell me which app to open.", verified = false)
+
+        val candidates = indexInstalledApps(context)
+        val match = when (val lookup = matchAppCandidates(needle, candidates)) {
+            AppLookupResult.NotFound -> {
+                return ToolExecutionResult(false, "I couldn't find an installed app matching \"$needle\".", verified = false)
+            }
+            is AppLookupResult.Ambiguous -> {
+                val options = lookup.candidates.take(3).mapIndexed { i, c -> "${i + 1}. ${c.label}" }.joinToString("\n")
+                return ToolExecutionResult(
+                    success = false,
+                    message = "Multiple apps match \"$needle\". Which one should I open?\n$options",
+                    verified = false
+                )
+            }
+            is AppLookupResult.Unique -> lookup.candidate
+        }
+
+        val launch = context.packageManager.getLaunchIntentForPackage(match.packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            ?: return ToolExecutionResult(false, "Unable to launch ${match.label}.", verified = false)
+
+        if (!launchIntentSafely(context, launch)) {
+            return ToolExecutionResult(false, "Failed to open ${match.label}.", verified = false)
+        }
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (isPackageCurrentlyForeground(context, match.packageName)) {
+                return ToolExecutionResult(true, "Opened ${match.label}.", verified = true)
+            }
+            delay(200L)
+        }
+        return ToolExecutionResult(
+            success = false,
+            message = "Sent launch request for ${match.label}, but couldn't confirm it opened in the foreground.",
+            verified = false
+        )
+    }
+
+    private fun verifyAppForegroundBlocking(context: Context, expectedPkg: String, timeoutMs: Long): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (isPackageCurrentlyForeground(context, expectedPkg)) return true
+            try {
+                Thread.sleep(150L)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return isPackageCurrentlyForeground(context, expectedPkg)
+    }
+
+    fun isPackageCurrentlyForeground(context: Context, expectedPkg: String): Boolean {
+        val a11yPkg = VesperAccessibilityService.currentPackageName.value
+        if (!a11yPkg.isNullOrBlank() && a11yPkg.equals(expectedPkg, ignoreCase = true)) {
+            return true
+        }
+        if (PermissionManager.isUsageAccessEnabled(context)) {
+            try {
+                val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+                val end = System.currentTimeMillis()
+                val stats = usm?.queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_DAILY, end - 10_000L, end)
+                val latest = stats?.maxByOrNull { it.lastTimeUsed }?.packageName
+                if (!latest.isNullOrBlank() && latest.equals(expectedPkg, ignoreCase = true)) return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
     }
 
     fun resolveAppPackage(context: Context, appQuery: String): String? =
         matchAppCandidate(appQuery, indexInstalledApps(context))?.packageName
 
-    fun matchAppCandidate(query: String, candidates: List<AppCandidate>): AppCandidate? {
+    /**
+     * Smart app matcher with strict scoring:
+     * 1) Exact label (100)
+     * 2) Exact alias / exact package segment (90)
+     * 3) Prefix / whole-word (80–85)
+     * 4) Fuzzy Levenshtein similarity >= 0.80 (70+)
+     * Rejects weak guesses; surfaces Ambiguous when 2+ close matches compete.
+     */
+    fun matchAppCandidates(query: String, candidates: List<AppCandidate>): AppLookupResult {
         val rawLower = SpeechNormalizer.normalizeAppAlias(query).ifEmpty {
             query.trim().lowercase(Locale.ROOT)
         }
-        if (rawLower.isEmpty()) return null
+        if (rawLower.isEmpty() || candidates.isEmpty()) return AppLookupResult.NotFound
 
-        val cleaned = cleanAppQuery(rawLower)
-        val expandedQueries = buildSet {
-            add(rawLower)
-            if (cleaned.isNotEmpty()) add(cleaned)
-            APP_ALIASES.forEach { (canonical, aliases) ->
-                if (rawLower == canonical || cleaned == canonical || aliases.any { it == rawLower || it == cleaned }) {
-                    add(canonical)
-                    addAll(aliases.filter { it.all { ch -> ch.code < 128 } })
-                }
+        val cleaned = cleanAppQuery(rawLower).ifEmpty { rawLower }
+        val aliasMatches = mutableSetOf(cleaned, rawLower)
+        APP_ALIASES.forEach { (canonical, aliases) ->
+            if (rawLower == canonical || cleaned == canonical || aliases.any { it == rawLower || it == cleaned }) {
+                aliasMatches.add(canonical)
+                aliasMatches.addAll(aliases.filter { it.all { ch -> ch.code < 128 } })
             }
         }
 
-        // 1. Exact label match
-        for (q in expandedQueries) {
-            candidates.firstOrNull { it.label.lowercase(Locale.ROOT) == q }?.let { return it }
+        val scored = candidates.mapNotNull { candidate ->
+            val labelLower = candidate.label.trim().lowercase(Locale.ROOT)
+            val pkgLower = candidate.packageName.trim().lowercase(Locale.ROOT)
+            val labelWords = labelLower.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val pkgLastSegment = pkgLower.substringAfterLast('.')
+
+            val score = scoreSingleApp(cleaned, aliasMatches, labelLower, labelWords, pkgLower, pkgLastSegment)
+            if (score > 0) candidate to score else null
+        }.sortedWith(compareByDescending<Pair<AppCandidate, Int>> { it.second }.thenBy { it.first.label.length })
+
+        if (scored.isEmpty()) return AppLookupResult.NotFound
+
+        val top = scored.first()
+        // If there is a clear exact winner, return Unique immediately
+        if (top.second >= 100 && (scored.size == 1 || scored[1].second < 100)) {
+            return AppLookupResult.Unique(top.first)
         }
-        // 2. Prefix match
-        for (q in expandedQueries) {
-            if (q.length < 2) continue
-            candidates.firstOrNull { it.label.lowercase(Locale.ROOT).startsWith(q) }?.let { return it }
+        // Surface disambiguation when 2+ close non-exact matches tie or are within 5 points
+        // (e.g. "WhatsApp" vs "WhatsApp Business" when user didn't match exact "whatsapp")
+        val close = scored.filter { it.second >= (top.second - 5) && it.second >= 70 }
+        return if (close.size >= 2 && top.second < 100) {
+            AppLookupResult.Ambiguous(close.take(3).map { it.first })
+        } else {
+            AppLookupResult.Unique(top.first)
         }
-        // 3. Contains label match (shortest label wins to prefer "WhatsApp" over "WhatsApp Business")
-        for (q in expandedQueries) {
-            if (q.length < 2) continue
-            candidates
-                .filter { it.label.lowercase(Locale.ROOT).contains(q) }
-                .minByOrNull { it.label.length }
-                ?.let { return it }
-        }
-        // 4. Package name compact match
-        for (q in expandedQueries) {
-            val compact = q.replace(" ", "").replace(".", "")
-            if (compact.length < 3) continue
-            candidates
-                .filter { it.packageName.lowercase(Locale.ROOT).replace(".", "").contains(compact) }
-                .minByOrNull { it.label.length }
-                ?.let { return it }
-        }
-        // 5. Token / fuzzy score match
-        val qTokens = cleaned.split(Regex("\\s+")).filter { it.length >= 2 }
-        if (qTokens.isNotEmpty()) {
-            return candidates
-                .map { candidate ->
-                    val labelLower = candidate.label.lowercase(Locale.ROOT)
-                    val score = qTokens.sumOf { tok ->
-                        when {
-                            labelLower == tok -> 10
-                            labelLower.startsWith(tok) -> 5
-                            labelLower.contains(tok) -> 3
-                            normalizePhonetic(labelLower).contains(normalizePhonetic(tok)) && normalizePhonetic(tok).length >= 3 -> 2
-                            else -> 0
-                        }
-                    }
-                    candidate to score
-                }
-                .filter { it.second >= 2 }
-                .maxByOrNull { it.second }
-                ?.first
-        }
-        return null
     }
+
+    private fun scoreSingleApp(
+        cleaned: String,
+        aliases: Set<String>,
+        labelLower: String,
+        labelWords: List<String>,
+        pkgLower: String,
+        pkgLastSegment: String
+    ): Int {
+        // 1. Exact label match against cleaned query
+        if (labelLower == cleaned) return 100
+        // 2. Exact alias or exact package segment
+        if (aliases.any { it == labelLower }) return 95
+        if (aliases.any { it.replace(" ", "") == pkgLastSegment || pkgLower == it }) return 90
+        // 3. Whole-word or prefix match
+        if (cleaned.length >= 2 && labelLower.startsWith(cleaned)) return 85
+        if (aliases.any { it.length >= 2 && labelLower.startsWith(it) }) return 82
+        if (cleaned.length >= 3 && labelWords.any { it == cleaned }) return 80
+        // 4. Fuzzy Levenshtein similarity >= 0.80 against label or individual words
+        val targets = buildList {
+            add(labelLower)
+            addAll(labelWords.filter { it.length >= 3 })
+            if (pkgLastSegment.length >= 3) add(pkgLastSegment)
+        }
+        var bestFuzzy = 0.0
+        for (q in aliases) {
+            if (q.length < 3) continue
+            for (t in targets) {
+                val sim = stringSimilarity(q, t)
+                if (sim > bestFuzzy) bestFuzzy = sim
+            }
+        }
+        if (bestFuzzy >= 0.80) {
+            return (70 + ((bestFuzzy - 0.80) * 40).toInt()).coerceIn(70, 79)
+        }
+        return 0
+    }
+
+    fun stringSimilarity(a: String, b: String): Double {
+        if (a == b) return 1.0
+        val maxLen = maxOf(a.length, b.length)
+        if (maxLen == 0) return 0.0
+        val dist = levenshteinDistance(a, b)
+        return (maxLen - dist).toDouble() / maxLen.toDouble()
+    }
+
+    fun matchAppCandidate(query: String, candidates: List<AppCandidate>): AppCandidate? =
+        when (val lookup = matchAppCandidates(query, candidates)) {
+            is AppLookupResult.Unique -> lookup.candidate
+            is AppLookupResult.Ambiguous -> lookup.candidates.minByOrNull { it.label.length }
+            AppLookupResult.NotFound -> null
+        }
 
     private fun cleanAppQuery(rawLower: String): String =
         rawLower.split(Regex("\\s+"))
@@ -614,20 +747,30 @@ object PhoneControlTools {
         )
         if (!opened) return ToolExecutionResult(false, "Unable to open Wi-Fi settings on this device.")
 
-        if (VesperAccessibilityService.isServiceActive()) {
+        if (VesperAccessibilityService.isServiceHealthy()) {
             delay(850L)
             val a11y = VesperAccessibilityService.instance
             val toggled = a11y != null && (a11y.clickByTextOrId("Wi-Fi") || a11y.clickByTextOrId("Internet"))
-            if (toggled) {
-                val hint = when (turnOn) {
-                    true -> "on"
-                    false -> "off"
-                    null -> "toggled"
+            if (toggled && wm != null && hasWifiStatePerm) {
+                val verified = awaitBooleanState(timeoutMs = 2000L) {
+                    val now = try { wm.isWifiEnabled } catch (_: Exception) { null }
+                    when {
+                        now == null -> false
+                        turnOn != null -> now == turnOn
+                        else -> now != currentEnabled
+                    }
                 }
-                return ToolExecutionResult(true, "Opened Internet panel and switched Wi-Fi ($hint).")
+                if (verified) {
+                    val stateWord = if (try { wm.isWifiEnabled } catch (_: Exception) { false }) "on" else "off"
+                    return ToolExecutionResult(true, "Wi-Fi turned $stateWord.", verified = true)
+                }
             }
         }
-        return ToolExecutionResult(true, "Opened Internet panel so you can toggle Wi-Fi.")
+        return ToolExecutionResult(
+            success = false,
+            message = "Opened Internet settings — please confirm or toggle Wi-Fi on screen.",
+            verified = false
+        )
     }
 
     suspend fun toggleMobileData(context: Context, turnOn: Boolean? = null): ToolExecutionResult {
@@ -644,24 +787,18 @@ object PhoneControlTools {
         )
         if (!opened) return ToolExecutionResult(false, "Unable to open mobile network settings.")
 
-        if (VesperAccessibilityService.isServiceActive()) {
+        if (VesperAccessibilityService.isServiceHealthy()) {
             delay(850L)
             val a11y = VesperAccessibilityService.instance
-            val clicked = a11y != null && (
-                a11y.clickByTextOrId("Mobile data") ||
-                    a11y.clickByTextOrId("Cellular") ||
-                    a11y.clickByTextOrId("SIM")
-                )
-            if (clicked) {
-                val hint = when (turnOn) {
-                    true -> "on"
-                    false -> "off"
-                    null -> "toggled"
-                }
-                return ToolExecutionResult(true, "Opened Internet panel and tapped Mobile data ($hint).")
+            a11y?.let {
+                it.clickByTextOrId("Mobile data") || it.clickByTextOrId("Cellular") || it.clickByTextOrId("SIM")
             }
         }
-        return ToolExecutionResult(true, "Opened Internet panel for Mobile data controls.")
+        return ToolExecutionResult(
+            success = false,
+            message = "Opened Internet settings — please confirm or toggle Mobile data on screen.",
+            verified = false
+        )
     }
 
     suspend fun toggleHotspot(context: Context, turnOn: Boolean? = null): ToolExecutionResult {
@@ -673,25 +810,20 @@ object PhoneControlTools {
         )
         if (!opened) return ToolExecutionResult(false, "Unable to open Hotspot & Tethering settings.")
 
-        if (VesperAccessibilityService.isServiceActive()) {
+        if (VesperAccessibilityService.isServiceHealthy()) {
             delay(850L)
-            val a11y = VesperAccessibilityService.instance
-            val clicked = a11y != null && (
-                a11y.clickByTextOrId("Wi-Fi hotspot") ||
-                    a11y.clickByTextOrId("Portable hotspot") ||
-                    a11y.clickByTextOrId("Personal hotspot") ||
-                    a11y.clickByTextOrId("Hotspot")
-                )
-            if (clicked) {
-                val hint = when (turnOn) {
-                    true -> "on"
-                    false -> "off"
-                    null -> "toggled"
-                }
-                return ToolExecutionResult(true, "Opened Hotspot settings and tapped Hotspot ($hint).")
+            VesperAccessibilityService.instance?.let {
+                it.clickByTextOrId("Wi-Fi hotspot") ||
+                    it.clickByTextOrId("Portable hotspot") ||
+                    it.clickByTextOrId("Personal hotspot") ||
+                    it.clickByTextOrId("Hotspot")
             }
         }
-        return ToolExecutionResult(true, "Opened Hotspot settings.")
+        return ToolExecutionResult(
+            success = false,
+            message = "Opened Hotspot settings — please confirm or toggle Hotspot on screen.",
+            verified = false
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -724,41 +856,83 @@ object PhoneControlTools {
             if (launched) return ToolExecutionResult(true, "Prompted to turn Bluetooth on.")
         }
 
+        val initialEnabled = try { adapter.isEnabled } catch (_: Exception) { null }
         val opened = startActivityWithFallback(
             context,
             Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
             Intent(Settings.ACTION_SETTINGS)
         )
-        if (!opened) return ToolExecutionResult(false, "Unable to open Bluetooth settings.")
-        if (VesperAccessibilityService.isServiceActive()) {
+        if (!opened) return ToolExecutionResult(false, "Unable to open Bluetooth settings.", verified = false)
+        if (VesperAccessibilityService.isServiceHealthy()) {
             delay(800L)
-            VesperAccessibilityService.instance?.clickByTextOrId("Bluetooth")
+            val clicked = VesperAccessibilityService.instance?.clickByTextOrId("Bluetooth") == true
+            if (clicked) {
+                val verified = awaitBooleanState(timeoutMs = 2000L) {
+                    val now = try { adapter.isEnabled } catch (_: Exception) { null }
+                    when {
+                        now == null -> false
+                        turnOn != null -> now == turnOn
+                        else -> now != initialEnabled
+                    }
+                }
+                if (verified) {
+                    val stateWord = if (try { adapter.isEnabled } catch (_: Exception) { false }) "on" else "off"
+                    return ToolExecutionResult(true, "Bluetooth turned $stateWord.", verified = true)
+                }
+            }
         }
-        return ToolExecutionResult(true, "Opened Bluetooth settings.")
+        return ToolExecutionResult(
+            success = false,
+            message = "Opened Bluetooth settings — please confirm or toggle Bluetooth on screen.",
+            verified = false
+        )
     }
 
     suspend fun toggleLocation(context: Context, turnOn: Boolean? = null): ToolExecutionResult {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+        val initialEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try { lm?.isLocationEnabled } catch (_: Exception) { null }
+        } else null
         val opened = startActivityWithFallback(
             context,
             Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
             Intent(Settings.ACTION_SETTINGS)
         )
-        if (!opened) return ToolExecutionResult(false, "Unable to open Location settings.")
-        if (VesperAccessibilityService.isServiceActive()) {
+        if (!opened) return ToolExecutionResult(false, "Unable to open Location settings.", verified = false)
+        if (VesperAccessibilityService.isServiceHealthy()) {
             delay(800L)
             val toggled = VesperAccessibilityService.instance?.let {
                 it.clickByTextOrId("Use location") || it.clickByTextOrId("Location")
             } == true
-            if (toggled) {
-                val hint = when (turnOn) {
-                    true -> "on"
-                    false -> "off"
-                    null -> "toggled"
+            if (toggled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && lm != null) {
+                val verified = awaitBooleanState(timeoutMs = 2000L) {
+                    val now = try { lm.isLocationEnabled } catch (_: Exception) { null }
+                    when {
+                        now == null -> false
+                        turnOn != null -> now == turnOn
+                        else -> now != initialEnabled
+                    }
                 }
-                return ToolExecutionResult(true, "Opened Location settings and toggled Location ($hint).")
+                if (verified) {
+                    val stateWord = if (lm.isLocationEnabled) "on" else "off"
+                    return ToolExecutionResult(true, "Location turned $stateWord.", verified = true)
+                }
             }
         }
-        return ToolExecutionResult(true, "Opened Location settings.")
+        return ToolExecutionResult(
+            success = false,
+            message = "Opened Location settings — please confirm or toggle Location on screen.",
+            verified = false
+        )
+    }
+
+    private suspend fun awaitBooleanState(timeoutMs: Long, predicate: () -> Boolean): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (predicate()) return true
+            delay(200L)
+        }
+        return predicate()
     }
 
     private fun startActivityWithFallback(
@@ -770,16 +944,26 @@ object PhoneControlTools {
         return launchIntentSafely(context, fallback)
     }
 
+    fun validatePercentRange(percent: Int): Boolean = percent in 0..100
+
     fun setBrightness(context: Context, percent: Int): ToolExecutionResult {
+        if (!validatePercentRange(percent)) {
+            return ToolExecutionResult(
+                success = false,
+                message = "Invalid brightness value ($percent%). Please provide a value between 0 and 100.",
+                verified = false
+            )
+        }
         if (!Settings.System.canWrite(context)) {
             return ToolExecutionResult(
                 success = false,
                 message = "Modify System Settings permission is off. Enable it to adjust brightness.",
-                missingPermission = "Modify System Settings"
+                missingPermission = "Modify System Settings",
+                verified = false
             )
         }
-        val clamped = percent.coerceIn(5, 100)
-        val raw = ((clamped / 100f) * 255f).toInt().coerceIn(10, 255)
+        val effectivePct = percent.coerceAtLeast(1)
+        val raw = ((effectivePct / 100f) * 255f).toInt().coerceIn(5, 255)
         return try {
             Settings.System.putInt(
                 context.contentResolver,
@@ -787,9 +971,11 @@ object PhoneControlTools {
                 Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
             )
             Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, raw)
-            ToolExecutionResult(true, "Brightness set to $clamped%.")
+            val actualRaw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, raw)
+            val actualPct = ((actualRaw / 255f) * 100f).toInt().coerceIn(0, 100)
+            ToolExecutionResult(true, "Brightness set to $actualPct%.", verified = true)
         } catch (e: Exception) {
-            ToolExecutionResult(false, "Unable to change brightness: ${e.message ?: "error"}")
+            ToolExecutionResult(false, "Unable to change brightness: ${e.message ?: "error"}", verified = false)
         }
     }
 
@@ -814,8 +1000,14 @@ object PhoneControlTools {
     }
 
     fun setVolume(context: Context, streamName: String, percent: Int): ToolExecutionResult {
+        if (!validatePercentRange(percent)) {
+            return ToolExecutionResult(
+                success = false,
+                message = "Invalid volume value ($percent%). Please provide a value between 0 and 100.",
+                verified = false
+            )
+        }
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val clamped = percent.coerceIn(0, 100)
         val stream = when (streamName.lowercase(Locale.ROOT)) {
             "ring", "ringer" -> AudioManager.STREAM_RING
             "alarm" -> AudioManager.STREAM_ALARM
@@ -824,18 +1016,21 @@ object PhoneControlTools {
             else -> AudioManager.STREAM_MUSIC
         }
         return try {
-            val max = audio.getStreamMaxVolume(stream)
-            val level = ((clamped / 100f) * max).toInt().coerceIn(0, max)
+            val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+            val level = ((percent / 100f) * max).toInt().coerceIn(0, max)
             audio.setStreamVolume(stream, level, AudioManager.FLAG_SHOW_UI)
-            ToolExecutionResult(true, "Set ${streamName.ifBlank { "media" }} volume to $clamped%.")
+            val actualLevel = audio.getStreamVolume(stream)
+            val actualPct = ((actualLevel.toFloat() / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            ToolExecutionResult(true, "Set ${streamName.ifBlank { "media" }} volume to $actualPct%.", verified = true)
         } catch (_: SecurityException) {
             ToolExecutionResult(
                 success = false,
                 message = "Do Not Disturb Access permission is required to adjust ringer volume.",
-                missingPermission = "Do Not Disturb Access"
+                missingPermission = "Do Not Disturb Access",
+                verified = false
             )
         } catch (e: Exception) {
-            ToolExecutionResult(false, "Unable to adjust volume: ${e.message ?: "error"}")
+            ToolExecutionResult(false, "Unable to adjust volume: ${e.message ?: "error"}", verified = false)
         }
     }
 
@@ -933,12 +1128,12 @@ object PhoneControlTools {
         }
         val launched = launchIntentSafely(context, intent)
         return if (launched) {
-            val hh = if (h == 0) 12 else if (h > 12) h - 12 else h
+            val hh = (if (h == 0) 12 else if (h > 12) h - 12 else h).toString().padStart(2, '0')
             val amPm = if (h < 12) "AM" else "PM"
             val mm = m.toString().padStart(2, '0')
-            ToolExecutionResult(true, "Alarm set for $hh:$mm $amPm${if (label.isNotBlank()) " ($label)" else ""}.")
+            ToolExecutionResult(true, "Alarm set for $hh:$mm $amPm${if (label.isNotBlank()) " ($label)" else ""}.", verified = true)
         } else {
-            ToolExecutionResult(false, "No clock app available to set an alarm.")
+            ToolExecutionResult(false, "No clock app available to set an alarm.", verified = false)
         }
     }
 

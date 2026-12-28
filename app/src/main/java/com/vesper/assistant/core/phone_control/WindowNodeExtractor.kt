@@ -88,8 +88,28 @@ object WindowNodeExtractor {
         return "[$index] $role | ${label.ifEmpty { "-" }} | ${shortId.ifEmpty { "-" }} | ${flags.ifEmpty { "-" }} | ($normX,$normY)"
     }
 
+    /** Avoids unsafe AccessibilityNodeInfo.recycle() calls on Android 13+ (API 33+). */
+    fun shouldRecycleNode(sdkInt: Int): Boolean = sdkInt < 33
+
+    /**
+     * Computes a lightweight deterministic same-app screen fingerprint so multi-action
+     * batches abort immediately when a modal, dialog, or new view opens in the same package.
+     */
+    fun computeScreenFingerprint(
+        packageName: String,
+        nodeLabels: List<String>,
+        interactiveCount: Int
+    ): String {
+        val sample = nodeLabels.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(8)
+            .joinToString("|")
+        return "${packageName.trim().lowercase()}#$interactiveCount#${sample.hashCode()}"
+    }
+
     const val MAX_TREE_DEPTH = 25
-    const val MAX_VISITED_NODES = 350
+    const val MAX_VISITED_NODES = 800
     const val DEFAULT_PLANNER_NODES = 35
     const val MIN_APP_WINDOW_WIDTH_RATIO = 0.45f
 }

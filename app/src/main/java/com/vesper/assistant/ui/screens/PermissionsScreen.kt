@@ -60,7 +60,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vesper.assistant.R
+import android.os.Build
 import com.vesper.assistant.core.phone_control.PermissionCategory
+import com.vesper.assistant.core.phone_control.PermissionId
 import com.vesper.assistant.core.phone_control.PermissionItemState
 import com.vesper.assistant.core.phone_control.PermissionManager
 import com.vesper.assistant.core.phone_control.PermissionsSummary
@@ -230,10 +232,12 @@ fun PermissionsScreen(
                 }
             }
 
-            // Android 13+ Restricted Settings Helper Banner
+            // Android 13+ Restricted Settings & Xiaomi/Redmi/POCO (MIUI 14 / HyperOS) Helper Banner
             item(key = "restricted_tip") {
+                val missingNotificationsApi33 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    summary.runtimeItems.any { it.id == PermissionId.NOTIFICATIONS && !it.isGranted }
                 AnimatedVisibility(
-                    visible = summary.needsRestrictedSettingsTip && !tipDismissed,
+                    visible = (summary.needsRestrictedSettingsTip || missingNotificationsApi33) && !tipDismissed,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
@@ -366,13 +370,19 @@ private fun SlimPermissionCard(
         else -> stringResource(R.string.permissions_status_allow)
     }
 
+    val isNotificationsRequired = item.id == PermissionId.NOTIFICATIONS &&
+        !item.isGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     Surface(
         onClick = onAction,
         shape = RoundedCornerShape(12.dp),
         color = SlateSurface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (item.isGranted) EnabledGreen.copy(alpha = 0.28f) else SlateBorder
+            color = when {
+                item.isGranted -> EnabledGreen.copy(alpha = 0.28f)
+                isNotificationsRequired -> AmberWarning.copy(alpha = 0.55f)
+                else -> SlateBorder
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()

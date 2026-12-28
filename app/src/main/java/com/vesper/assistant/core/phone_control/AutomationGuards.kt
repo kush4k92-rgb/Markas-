@@ -71,6 +71,7 @@ object AutomationGuards {
             val hasCancel = nodeTexts.any { it.trim().equals("cancel", ignoreCase = true) }
             val hasActiveProgress = combined.contains("%") ||
                 combined.contains(" mb") ||
+                combined.contains(" of ") ||
                 combined.contains("pending") ||
                 combined.contains("downloading") ||
                 combined.contains("installing") ||
@@ -96,11 +97,14 @@ object AutomationGuards {
                 val t = it.trim().lowercase(Locale.ROOT)
                 t == "play" || t == "play video" || t.contains("play video")
             }
+            val hasMinimize = nodeTexts.any {
+                val t = it.trim().lowercase(Locale.ROOT)
+                t == "minimize" || t.contains("minimize player")
+            }
             val hasTimestamp = YOUTUBE_TIMESTAMP_REGEX.containsMatchIn(combined)
-            val hasEngagementArea = (combined.contains("like") && combined.contains("subscribe")) ||
-                combined.contains("comments")
+            val hasPlayerEngagement = combined.contains("subscribe") && combined.contains("like")
 
-            if (hasPauseControl || hasTimestamp || hasEngagementArea) {
+            if (hasPauseControl || hasMinimize || hasTimestamp || hasPlayerEngagement) {
                 if (hasPlayControl && !hasPauseControl && !alreadyTappedYoutubePlay) {
                     return PlannedStepAction.TapQuery(
                         query = "Play video",
@@ -121,7 +125,8 @@ object AutomationGuards {
      * Blocks tapping dangerous/distracting buttons (`Cancel` during active downloads, `Uninstall`,
      * `Delete`, `Report`, `Shop`, `Thanks`, `Share`, or YouTube distraction controls) unless
      * explicitly requested in [goal].
-     * Returns a non-null refusal message when blocked, or null if allowed.
+     * Strictly checks short own-node labels (<= 20 chars) so bubbled descendant strings on video cards
+     * never trigger false positives.
      */
     fun checkForbiddenButton(
         targetLabel: String,
@@ -129,8 +134,10 @@ object AutomationGuards {
         goal: String,
         screenTexts: List<String> = emptyList()
     ): String? {
-        val label = targetLabel.trim().lowercase(Locale.ROOT)
-        if (label.isEmpty()) return null
+        val raw = targetLabel.trim()
+        // Ignore bubbled descendant text summaries (>20 chars or bullet-separated composites)
+        if (raw.isEmpty() || raw.length > 20 || raw.contains(" • ")) return null
+        val label = raw.lowercase(Locale.ROOT)
         val goalLower = goal.trim().lowercase(Locale.ROOT)
         val pkg = packageName.trim().lowercase(Locale.ROOT)
         val combinedScreen = screenTexts.joinToString(" ").lowercase(Locale.ROOT)

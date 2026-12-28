@@ -257,6 +257,45 @@ object VesperToolRegistry {
             params = listOf(
                 ToolParam("include_screenshot", "boolean", "Attach throttled screenshot for visual/chart questions", required = false)
             )
+        ),
+        ToolSpec(
+            name = "capture_photo",
+            description = "Open Camera on the requested lens (front or back) and optionally tap the shutter to capture a photo.",
+            params = listOf(
+                ToolParam("lens", "string", "Camera lens to use", enumValues = listOf("front", "back"), required = false),
+                ToolParam("auto_shutter", "boolean", "True to press shutter automatically and verify capture", required = false)
+            )
+        ),
+        ToolSpec(
+            name = "switch_camera_lens",
+            description = "Switch camera lens between front/selfie and back/rear.",
+            params = listOf(
+                ToolParam("lens", "string", "Target camera lens", enumValues = listOf("front", "back"), required = true)
+            )
+        ),
+        ToolSpec(
+            name = "search_gallery_photos",
+            description = "Search real device gallery photos by recency, folder, or keyword (latest, aaj ki photo, screenshot, WhatsApp photos).",
+            params = listOf(
+                ToolParam("query", "string", "Search query such as latest, today, screenshot, whatsapp, or filename", required = true),
+                ToolParam("limit", "integer", "Max number of results (1-20)", required = false)
+            )
+        ),
+        ToolSpec(
+            name = "select_and_share_photo",
+            description = "Select a matching gallery photo and share it to a target app (always asks Allow/Cancel confirmation first).",
+            params = listOf(
+                ToolParam("query", "string", "Photo query like latest photo or screenshot", required = true),
+                ToolParam("target_app", "string", "Optional target app like WhatsApp, Gmail, Telegram", required = false),
+                ToolParam("recipient", "string", "Optional recipient name", required = false)
+            )
+        ),
+        ToolSpec(
+            name = "open_photo_for_editing",
+            description = "Open a gallery photo in the device photo editor app.",
+            params = listOf(
+                ToolParam("query", "string", "Photo query like latest photo or screenshot", required = true)
+            )
         )
     )
 

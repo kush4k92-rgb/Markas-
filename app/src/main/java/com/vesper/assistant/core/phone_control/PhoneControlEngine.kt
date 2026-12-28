@@ -222,9 +222,9 @@ class PhoneControlEngine(
             return PhoneControlOutcome(handled = true, responseText = msg, needsPermissionsShortcut = true)
         }
         val a11y = VesperAccessibilityService.instance
-        if (a11y == null || !VesperAccessibilityService.isServiceActive()) {
+        if (a11y == null || !VesperAccessibilityService.isServiceHealthy()) {
             val msg = "Accessibility Service isn't connected yet. Toggle it off and on in Settings → Custom App → Permissions."
-            onTraceStep(DiagnosticTraceEntry(step = 0, action = "preflight", detail = msg, success = false))
+            onTraceStep(DiagnosticTraceEntry(step = 0, action = "preflight", detail = "ACCESSIBILITY_DISCONNECTED: $msg", success = false))
             return PhoneControlOutcome(handled = true, responseText = msg, needsPermissionsShortcut = true)
         }
 
@@ -523,16 +523,31 @@ class PhoneControlEngine(
                     val settleStartMs = System.currentTimeMillis()
                     a11y.waitForUiSettle(
                         targetPackage = null,
-                        minWaitMs = 220L,
-                        maxWaitMs = 550L
+                        minWaitMs = 350L,
+                        maxWaitMs = 3500L
                     )
                     val settleMs = System.currentTimeMillis() - settleStartMs
 
-                    // Verify before running next item in batch: abort if unexpected window/popup switch happened
+                    // Verify before running next item in batch: abort if window OR same-app screen fingerprint changed
                     if (batchIdx < batch.lastIndex) {
-                        val afterNodePkg = a11y.resolveTargetAppRoot()?.packageName?.toString().orEmpty()
-                        if (afterNodePkg.isNotBlank() && afterNodePkg != perception.packageName) {
-                            pushSummary(recentSummaries, "S$step: batch stopped on window switch to $afterNodePkg (${settleMs}ms)")
+                        val beforeFp = WindowNodeExtractor.computeScreenFingerprint(
+                            packageName = perception.packageName,
+                            nodeLabels = nodeTexts,
+                            interactiveCount = perception.indexedNodes.size
+                        )
+                        val afterPerception = a11y.perceiveScreen(maxNodes = WindowNodeExtractor.DEFAULT_PLANNER_NODES)
+                        val afterLabels = afterPerception.indexedNodes.flatMap { listOf(it.text, it.desc) }.filter { it.isNotBlank() }
+                        val afterFp = WindowNodeExtractor.computeScreenFingerprint(
+                            packageName = afterPerception.packageName,
+                            nodeLabels = afterLabels,
+                            interactiveCount = afterPerception.indexedNodes.size
+                        )
+                        if (afterPerception.packageName.isNotBlank() && afterPerception.packageName != perception.packageName) {
+                            pushSummary(recentSummaries, "S$step: batch stopped on window switch to ${afterPerception.packageName} (${settleMs}ms)")
+                            break
+                        }
+                        if (afterFp != beforeFp) {
+                            pushSummary(recentSummaries, "S$step: batch stopped on same-app screen change (${settleMs}ms)")
                             break
                         }
                     }

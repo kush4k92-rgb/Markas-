@@ -858,12 +858,42 @@ class VesperViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun executePendingBackgroundCommand(pending: com.vesper.assistant.core.phone_control.PendingBackgroundCommand) {
+        val cfg = config.value
+        val candidates = providerRouter.buildChatCandidates(cfg.savedProviders)
+        viewModelScope.launch {
+            val outcome = phoneControlOrchestrator.handleUtterance(
+                userPrompt = pending.originalCommand,
+                router = providerRouter,
+                candidates = candidates,
+                resolveApiKey = ::resolveProviderApiKey,
+                onAutomationPauseChanged = { paused -> voiceController.setAutomationPaused(paused) },
+                isAssistantSpeaking = voiceController.isAssistantSpeakingNow()
+            )
+            ensureSessionStarted()
+            _messages.update {
+                it + ChatMessage(
+                    role = ChatRole.ASSISTANT,
+                    text = if (outcome.handled) outcome.responseText else "Couldn't complete background command: ${pending.originalCommand}",
+                    isError = !outcome.handled
+                )
+            }
+            persistCurrentThread()
+            val verified = com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(outcome)
+            if (verified && pending.returnPackage.isNotBlank() && pending.returnPackage != getApplication<Application>().packageName) {
+                com.vesper.assistant.core.phone_control.PhoneControlTools.openApp(getApplication(), pending.returnPackage)
+            }
+        }
+    }
+
     private fun sendChatInternal(text: String, attachment: ChatAttachment?) {
         val cfg = config.value
         val candidates = providerRouter.buildChatCandidates(cfg.savedProviders)
         lastSentAttachment = attachment
 
-        if (candidates.isEmpty()) {
+        val activeCandidates = if (candidates.isNotEmpty()) {
+            candidates
+        } else {
             val isCustom = cfg.apiMode == ApiMode.CUSTOM
             val legacyKey = if (isCustom) configRepository.getCustomApiKey()
             else configRepository.getDirectApiKey(cfg.provider)
@@ -873,48 +903,162 @@ class VesperViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 legacyKey.isNotBlank()
             }
-            if (!legacyReady) {
+            if (legacyReady) {
+                listOf(
+                    SavedProviderProfile(
+                        id = "legacy",
+                        apiMode = cfg.apiMode,
+                        displayName = if (cfg.apiMode == ApiMode.DIRECT) {
+                            SavedProviderProfile.shortDirectName(cfg.provider)
+                        } else {
+                            SavedProviderProfile.inferCustomDisplayName(cfg.customBaseUrl)
+                        },
+                        directProvider = cfg.provider,
+                        baseUrl = cfg.customBaseUrl,
+                        modelId = cfg.activeChatModel,
+                        protocol = cfg.customProtocol,
+                        customHeaders = cfg.customHeaders,
+                        timeoutSeconds = cfg.customTimeoutSeconds,
+                        voiceEndpointOverride = cfg.customVoiceEndpointOverride,
+                        personaId = cfg.selectedPersonaId,
+                        hasApiKey = true
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+
+        // 1. Check actionable photo command WITH attached image BEFORE calling Vision AI
+        val isImageAttachment = attachment?.mimeType?.startsWith("image/") == true
+        if (isImageAttachment && text.isNotBlank() &&
+            IntentGuard.isPhotoActionIntent(text) && !IntentGuard.isPureVisualQuestion(text)
+        ) {
+            val parsedPhoto = com.vesper.assistant.core.phone_control.OfflineCommandRouter
+                .parsePhotoCommand(com.vesper.assistant.core.phone_control.SpeechNormalizer.normalizeForIntent(text))
+            if (parsedPhoto != null) {
+                ensureSessionStarted()
                 val userMsg = ChatMessage(
                     role = ChatRole.USER,
                     text = text,
                     attachmentName = attachment?.displayName,
                     attachmentMimeType = attachment?.mimeType
                 )
+                val assistantMsgId = UUID.randomUUID().toString()
+                _messages.update {
+                    it + userMsg + ChatMessage(id = assistantMsgId, role = ChatRole.ASSISTANT, text = "", isStreaming = true)
+                }
+                _isChatStreaming.value = true
+                _currentScreen.value = VesperScreen.Chat
+                chatJob?.cancel()
+                chatJob = viewModelScope.launch {
+                    val attachedUri = attachment?.uriString?.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
+                    val outcome = phoneControlOrchestrator.executeParsedPhotoCommand(parsedPhoto, attachedUri)
+                    _showPermissionsShortcut.value = outcome.needsPermissionsShortcut
+                    _messages.update { list ->
+                        list.map {
+                            if (it.id == assistantMsgId) it.copy(text = outcome.responseText, isStreaming = false) else it
+                        }
+                    }
+                    persistCurrentThread()
+                    _isChatStreaming.value = false
+                }
+                return
+            }
+        }
+
+        // 2. Run offline / local single-step commands (and emergency stop) BEFORE checking AI provider/key
+        if (attachment == null && text.isNotBlank()) {
+            val route = IntentGuard.route(text)
+            val isLocalOrStop = route == com.vesper.assistant.core.phone_control.IntentRoute.SINGLE_STEP_LOCAL ||
+                route == com.vesper.assistant.core.phone_control.IntentRoute.EMERGENCY_STOP
+            if (isLocalOrStop) {
+                ensureSessionStarted()
+                val userMsg = ChatMessage(role = ChatRole.USER, text = text)
+                val assistantMsgId = UUID.randomUUID().toString()
+                _messages.update {
+                    it + userMsg + ChatMessage(id = assistantMsgId, role = ChatRole.ASSISTANT, text = "", isStreaming = true)
+                }
+                _isChatStreaming.value = true
+                _showPermissionsShortcut.value = false
+                _currentScreen.value = VesperScreen.Chat
+                chatJob?.cancel()
+                chatJob = viewModelScope.launch {
+                    val controlOutcome = phoneControlOrchestrator.handleUtterance(
+                        userPrompt = text,
+                        router = providerRouter,
+                        candidates = activeCandidates,
+                        resolveApiKey = ::resolveProviderApiKey,
+                        onAutomationPauseChanged = { paused -> voiceController.setAutomationPaused(paused) },
+                        isAssistantSpeaking = voiceController.isAssistantSpeakingNow()
+                    )
+                    if (controlOutcome.handled) {
+                        _showPermissionsShortcut.value = controlOutcome.needsPermissionsShortcut
+                        _messages.update { list ->
+                            list.map {
+                                if (it.id == assistantMsgId) it.copy(text = controlOutcome.responseText, isStreaming = false) else it
+                            }
+                        }
+                        persistCurrentThread()
+                        _isChatStreaming.value = false
+                        return@launch
+                    }
+                    if (activeCandidates.isEmpty()) {
+                        _messages.update { list ->
+                            list.map {
+                                if (it.id == assistantMsgId) it.copy(
+                                    text = "Add and enable a provider in AI Provider to start chatting.",
+                                    isStreaming = false,
+                                    isError = true
+                                ) else it
+                            }
+                        }
+                        _isChatStreaming.value = false
+                        return@launch
+                    }
+                    streamNormalChatReply(
+                        activeCandidates = activeCandidates,
+                        historySnapshot = _messages.value.dropLast(1),
+                        attachment = null,
+                        assistantMsgId = assistantMsgId
+                    )
+                }
+                return
+            }
+
+            if (route == com.vesper.assistant.core.phone_control.IntentRoute.MULTI_STEP_APP_TASK &&
+                activeCandidates.isEmpty()
+            ) {
+                ensureSessionStarted()
+                val userMsg = ChatMessage(role = ChatRole.USER, text = text)
                 val errMsg = ChatMessage(
                     role = ChatRole.ASSISTANT,
-                    text = "Add and enable a provider in AI Provider to start chatting.",
+                    text = "This multi-step app task needs a text/planner AI provider. Add and enable one in Settings → AI Hub → AI Provider.",
                     isError = true
                 )
-                ensureSessionStarted()
                 _messages.update { it + userMsg + errMsg }
                 _currentScreen.value = VesperScreen.Chat
                 return
             }
         }
 
-        val activeCandidates = if (candidates.isNotEmpty()) {
-            candidates
-        } else {
-            listOf(
-                SavedProviderProfile(
-                    id = "legacy",
-                    apiMode = cfg.apiMode,
-                    displayName = if (cfg.apiMode == ApiMode.DIRECT) {
-                        SavedProviderProfile.shortDirectName(cfg.provider)
-                    } else {
-                        SavedProviderProfile.inferCustomDisplayName(cfg.customBaseUrl)
-                    },
-                    directProvider = cfg.provider,
-                    baseUrl = cfg.customBaseUrl,
-                    modelId = cfg.activeChatModel,
-                    protocol = cfg.customProtocol,
-                    customHeaders = cfg.customHeaders,
-                    timeoutSeconds = cfg.customTimeoutSeconds,
-                    voiceEndpointOverride = cfg.customVoiceEndpointOverride,
-                    personaId = cfg.selectedPersonaId,
-                    hasApiKey = true
-                )
+        // 3. Normal AI chat / Vision requires a configured provider
+        if (activeCandidates.isEmpty()) {
+            val userMsg = ChatMessage(
+                role = ChatRole.USER,
+                text = text,
+                attachmentName = attachment?.displayName,
+                attachmentMimeType = attachment?.mimeType
             )
+            val errMsg = ChatMessage(
+                role = ChatRole.ASSISTANT,
+                text = "Add and enable a provider in AI Provider to start chatting.",
+                isError = true
+            )
+            ensureSessionStarted()
+            _messages.update { it + userMsg + errMsg }
+            _currentScreen.value = VesperScreen.Chat
+            return
         }
 
         ensureSessionStarted()
@@ -938,7 +1082,7 @@ class VesperViewModel(application: Application) : AndroidViewModel(application) 
         _showPermissionsShortcut.value = false
         _currentScreen.value = VesperScreen.Chat
 
-        // Try direct or multi-step phone/app control command first when there is no attachment
+        // Try multi-step phone/app control command first when there is no attachment
         chatJob?.cancel()
         if (attachment == null && text.isNotBlank()) {
             chatJob = viewModelScope.launch {
@@ -965,7 +1109,6 @@ class VesperViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                // Not a phone control command -> continue normal AI chat streaming
                 streamNormalChatReply(
                     activeCandidates = activeCandidates,
                     historySnapshot = historySnapshot,

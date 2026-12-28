@@ -88,9 +88,28 @@ object IntentGuard {
         Regex("""\bnotifications?\s+(?:padho|batao|check)\b""")
     )
 
+    private val PURE_VISUAL_QA_PATTERNS = listOf(
+        Regex("""\b(?:is|this|in\s+this)\s+(?:photo|image|picture|screenshot)\b.*?\b(?:kya|what|describe|explain|read|likha|translate|tell)\b"""),
+        Regex("""\b(?:what|who|describe|explain|read|translate)\b.*?\b(?:in|from|about)\s+(?:this|the)\s+(?:photo|image|picture|screenshot)\b"""),
+        Regex("""\bphoto\s+me\s+kya\s+(?:hai|likha)\b"""),
+        Regex("""\bimage\s+me\s+kya\s+(?:hai|likha)\b""")
+    )
+
+    private val PHOTO_ACTION_PATTERNS = listOf(
+        Regex("""\b(?:take|click|capture|snap)\s+(?:a\s+)?(?:photo|picture|selfie)\b"""),
+        Regex("""\b(?:photo|selfie)\s+(?:capture|kheech\w*|lo|le\s+lo|click|snap)\b"""),
+        Regex("""\b(?:switch|flip|change|toggle)\s+(?:the\s+)?(?:camera|lens)\b"""),
+        Regex("""\b(?:front|rear|back)\s+camera\s+(?:on|open|switch|se\s+photo|lagao)\b"""),
+        Regex("""\b(?:share|send|message)\s+(?:this\s+|the\s+|latest\s+|last\s+|aaj\s+ki\s+)?photo\b"""),
+        Regex("""\b(?:latest|last|recent|aaj\s+ki|this|the|gallery\s+me)?\s*photo\s+(?:share|send|message|edit)\b"""),
+        Regex("""\b(?:edit|crop|filter)\s+(?:this\s+|the\s+|latest\s+|last\s+)?photo\b"""),
+        Regex("""\b(?:gallery|photos)\s+me\s+(?:photo|screenshot|whatsapp)\b"""),
+        Regex("""\b(?:latest|last|recent|aaj\s+ki|today|whatsapp|camera)\s+(?:photo|photos|screenshot|screenshots)\b""")
+    )
+
     private val MULTI_STEP_PATTERNS = listOf(
         Regex("""\bopen\s+karke\b"""),
-        Regex("""\b(?:aur|and|then|phir|karke)\b"""),
+        Regex("""\b(?:aur|and|then|phir|fir|karke|ke\s+baad)\b"""),
         Regex("""\b(?:message|send|text|bhejo|type|search|dhundo|order|book|scroll|click|tap|reply)\b"""),
         Regex("""\b(?:play|bajao)\s+\w+.*?\b(?:song|music|video|lo-?fi|lofi|playlist|on|youtube|spotify)\b"""),
         Regex("""\bopen\s+[a-z0-9 ]+\s+to\s+\w+""")
@@ -102,8 +121,53 @@ object IntentGuard {
     )
 
     private val POTENTIAL_TOOL_KEYWORDS = Regex(
-        """\b(open|launch|start|close|stop|torch|flashlight|volume|brightness|wifi|bluetooth|hotspot|mobile data|dnd|silent|vibrate|alarm|timer|call|sms|text|message|whatsapp|youtube|play store|instagram|chrome|settings|swiggy|zomato|gallery|camera|maps|spotify|notification|notifications|screen|back|home|recents|pause|resume|next|previous|skip|rotate|mute|unmute|search|play|aur|karke|scroll|tap|click)\b"""
+        """\b(open|launch|start|close|stop|torch|flashlight|volume|brightness|wifi|bluetooth|hotspot|mobile data|dnd|silent|vibrate|alarm|timer|call|sms|text|message|whatsapp|youtube|play store|instagram|chrome|settings|swiggy|zomato|gallery|camera|selfie|photo|photos|screenshot|share|edit|maps|spotify|notification|notifications|screen|back|home|recents|pause|resume|next|previous|skip|rotate|mute|unmute|search|play|aur|karke|ke baad|scroll|tap|click)\b"""
     )
+
+    data class MultiStepParts(val targetApp: String, val goal: String)
+
+    fun isPureVisualQuestion(raw: String): Boolean {
+        val normalized = normalize(raw)
+        if (normalized.isEmpty()) return false
+        return PURE_VISUAL_QA_PATTERNS.any { it.containsMatchIn(normalized) }
+    }
+
+    fun isPhotoActionIntent(raw: String): Boolean {
+        val normalized = normalize(raw)
+        if (normalized.isEmpty()) return false
+        if (NEGATION_PATTERNS.any { it.containsMatchIn(normalized) }) return false
+        if (isPureVisualQuestion(raw)) return false
+        return PHOTO_ACTION_PATTERNS.any { it.containsMatchIn(normalized) }
+    }
+
+    /**
+     * Splits Hinglish/English compound commands (`aur`, `karke`, `ke baad`, `fir`, `phir`, `and`, `then`)
+     * into (targetApp, goal) cleanly without requiring a remote LLM.
+     */
+    fun extractMultiStepParts(raw: String): MultiStepParts? {
+        val normalized = normalize(raw)
+        if (normalized.isEmpty()) return null
+        PhoneControlEngine.parseOpenAndAct(normalized)?.let { (app, goal) ->
+            return MultiStepParts(app.trim(), goal.trim())
+        }
+        val connectorRegex = Regex("""^(.+?)\s+(?:open\s+)?(?:aur|and|then|phir|fir|karke|ke\s+baad)\s+(.+)$""")
+        val match = connectorRegex.matchEntire(normalized) ?: return null
+        val left = match.groupValues[1]
+            .replace(Regex("""^(?:please\s+)?(?:open|launch|start)\s+"""), "")
+            .replace(Regex("""\s+(?:open(?:\s+karo)?|kholo|khol\s+(?:do|de|da)|chalu\s+karo|launch(?:\s+karo)?|karo)$"""), "")
+            .trim()
+        val right = match.groupValues[2].trim()
+        if (left.length !in 2..30 || right.length < 2) return null
+        val hasKnownApp = left in setOf(
+            "youtube", "whatsapp", "play store", "instagram", "chrome", "settings",
+            "spotify", "maps", "swiggy", "zomato", "gmail", "telegram", "camera", "gallery"
+        )
+        return if (hasKnownApp || match.groupValues[1].contains("open")) {
+            MultiStepParts(left, right)
+        } else {
+            null
+        }
+    }
 
     fun isEmergencyStop(raw: String): Boolean {
         val normalized = normalize(raw)
@@ -122,6 +186,11 @@ object IntentGuard {
         // Negation MUST always win before question/action checks
         if (NEGATION_PATTERNS.any { it.containsMatchIn(normalized) }) {
             return IntentClassification.NEGATED
+        }
+
+        // Pure visual Q&A stays conversational (Vision AI)
+        if (isPureVisualQuestion(raw)) {
+            return IntentClassification.QUESTION
         }
 
         // Capability or meta questions
@@ -175,8 +244,13 @@ object IntentGuard {
             return IntentRoute.SINGLE_STEP_LOCAL
         }
 
+        // Photo/Camera actionable commands stay deterministic single-step local tools
+        if (isPhotoActionIntent(raw) && !normalized.contains(" aur ") && !normalized.contains(" and ") && !normalized.contains(" ke baad ")) {
+            return IntentRoute.SINGLE_STEP_LOCAL
+        }
+
         // Compound / in-app task detection ("YouTube open karo aur lo-fi song bajao", "WhatsApp open karke Vinay ko hello bhejo")
-        if (PhoneControlEngine.parseOpenAndAct(normalized) != null) {
+        if (extractMultiStepParts(normalized) != null) {
             return IntentRoute.MULTI_STEP_APP_TASK
         }
         val hasOpen = Regex("""\bopen\b""").containsMatchIn(normalized)
@@ -203,6 +277,7 @@ object IntentGuard {
     fun mightRequireTools(raw: String): Boolean {
         val routed = route(raw)
         if (routed != IntentRoute.NON_ACTION) return true
+        if (isPureVisualQuestion(raw)) return false
         val normalized = normalize(raw)
         if (NEGATION_PATTERNS.any { it.containsMatchIn(normalized) }) return false
         if (PAST_TENSE_PATTERNS.any { it.containsMatchIn(normalized) }) return false
@@ -224,6 +299,7 @@ object IntentGuard {
             OfflineCommandRouter.parseMediaAction(normalized) != null ||
             OfflineCommandRouter.parseTimerSeconds(normalized) != null ||
             OfflineCommandRouter.parseAlarmTime(normalized) != null ||
+            OfflineCommandRouter.parsePhotoCommand(normalized) != null ||
             OfflineCommandRouter.parseOpenAppQuery(normalized) != null ||
             PhoneControlEngine.parseConnectivityCommand(normalized) != null
         ) {
@@ -239,7 +315,7 @@ object IntentGuard {
                 .lowercase(Locale.US)
                 .replace("'", "")
                 .replace("’", "")
-                .replace(Regex("""[.!,;:"()\[\]{}]+"""), " ")
+                .replace(Regex("""[.!,;"()\[\]{}]+"""), " ")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
         }

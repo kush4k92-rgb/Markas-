@@ -236,22 +236,44 @@ class VesperAccessibilityService : AccessibilityService() {
      */
     suspend fun waitForUiSettle(
         targetPackage: String? = null,
-        minWaitMs: Long = 450L,
-        maxWaitMs: Long = 4500L
+        minWaitMs: Long = 350L,
+        maxWaitMs: Long = 3500L
     ) {
         val startMs = System.currentTimeMillis()
-        delay(minWaitMs.coerceAtLeast(150L))
+        delay(minWaitMs.coerceAtLeast(350L))
         val target = targetPackage?.trim()?.lowercase().orEmpty()
 
         while (System.currentTimeMillis() - startMs < maxWaitMs) {
-            val currentPkg = (resolveTargetAppRoot()?.packageName?.toString() ?: _currentPackageName.value).lowercase()
+            val root = resolveTargetAppRoot() ?: rootInActiveWindow
+            val currentPkg = (root?.packageName?.toString() ?: _currentPackageName.value).lowercase()
             val pkgMatches = target.isEmpty() || currentPkg.contains(target)
             val quietForMs = System.currentTimeMillis() - maxOf(lastWindowStateChangeMs.get(), lastContentChangeMs.get())
-            if (pkgMatches && quietForMs >= 320L) {
+            val stillLoading = root?.let { isTreeLikelyLoading(it) } ?: false
+            if (pkgMatches && quietForMs >= 300L && !stillLoading) {
                 return
             }
-            delay(180L)
+            delay(250L)
         }
+    }
+
+    private fun isTreeLikelyLoading(root: AccessibilityNodeInfo): Boolean {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        var interactiveCount = 0
+        while (queue.isNotEmpty() && visited < 60) {
+            val node = queue.removeFirst()
+            visited++
+            val cls = node.className?.toString().orEmpty().lowercase()
+            if (cls.contains("progressbar")) return true
+            val txt = node.text?.toString().orEmpty().lowercase()
+            if (txt == "loading..." || txt == "loading" || txt == "please wait...") return true
+            if (node.isClickable || node.isEditable) interactiveCount++
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return interactiveCount < 3
     }
 
     /**
@@ -918,7 +940,7 @@ class VesperAccessibilityService : AccessibilityService() {
         }
 
     private suspend fun dispatchGestureOnce(gesture: GestureDescription): Boolean {
-        val result = withTimeoutOrNull(1800L) {
+        val result = withTimeoutOrNull(1500L) {
             suspendCancellableCoroutine { cont ->
                 val dispatched = dispatchGesture(
                     gesture,
@@ -1033,6 +1055,17 @@ class VesperAccessibilityService : AccessibilityService() {
         val currentPackageName: StateFlow<String> = _currentPackageName.asStateFlow()
 
         fun isServiceActive(): Boolean = instance != null && _isConnected.value
+
+        /** True only when the service is bound AND can see at least one active accessibility window. */
+        fun isServiceHealthy(): Boolean {
+            val svc = instance ?: return false
+            if (!_isConnected.value) return false
+            return try {
+                svc.rootInActiveWindow != null || svc.windows.isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         /** Pure helper: rejects VESPER's own package and blank/empty overlay windows. */
         fun shouldAcceptWindowPackage(candidatePackage: String, ownPackage: String): Boolean =

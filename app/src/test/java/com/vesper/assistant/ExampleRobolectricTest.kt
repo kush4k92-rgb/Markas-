@@ -242,23 +242,30 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `vesperToolRegistry exports all 19 tool schemas across providers`() {
-        assertEquals(19, VesperToolRegistry.toolNames.size)
+    fun `vesperToolRegistry exports all 24 tool schemas across providers`() {
+        assertEquals(24, VesperToolRegistry.toolNames.size)
         assertTrue(VesperToolRegistry.toolNames.contains("read_current_screen"))
+        assertTrue(VesperToolRegistry.toolNames.contains("capture_photo"))
+        assertTrue(VesperToolRegistry.toolNames.contains("switch_camera_lens"))
+        assertTrue(VesperToolRegistry.toolNames.contains("search_gallery_photos"))
+        assertTrue(VesperToolRegistry.toolNames.contains("select_and_share_photo"))
+        assertTrue(VesperToolRegistry.toolNames.contains("open_photo_for_editing"))
         assertEquals(
-            19,
+            24,
             VesperToolRegistry.toGeminiToolsArray()
                 .getJSONObject(0)
                 .getJSONArray("functionDeclarations")
                 .length()
         )
-        assertEquals(19, VesperToolRegistry.toOpenAiChatToolsArray().length())
-        assertEquals(19, VesperToolRegistry.toOpenAiRealtimeToolsArray().length())
-        assertEquals(19, VesperToolRegistry.toAnthropicToolsArray().length())
+        assertEquals(24, VesperToolRegistry.toOpenAiChatToolsArray().length())
+        assertEquals(24, VesperToolRegistry.toOpenAiRealtimeToolsArray().length())
+        assertEquals(24, VesperToolRegistry.toAnthropicToolsArray().length())
         val fallback = VesperToolRegistry.toCompactPromptFallback()
         assertTrue(fallback.contains("open_app"))
         assertTrue(fallback.contains("automate_app_task"))
         assertTrue(fallback.contains("read_current_screen"))
+        assertTrue(fallback.contains("capture_photo"))
+        assertTrue(fallback.contains("search_gallery_photos"))
     }
 
     @Test
@@ -625,5 +632,49 @@ class ExampleRobolectricTest {
         com.vesper.assistant.core.phone_control.PhoneControlTools.indexInstalledApps(context, forceRefresh = true)
         com.vesper.assistant.core.phone_control.PhoneControlTools.invalidateAppCache()
         assertEquals(0, com.vesper.assistant.core.phone_control.PhoneControlTools.getCachedAppCount())
+    }
+
+    @Test
+    fun `v23 pending background command store enforces TTL and single consume`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore
+        val saved = store.createAndSave(
+            context = context,
+            originalCommand = "open youtube and play lo-fi",
+            targetApp = "youtube",
+            returnPackage = "com.example.caller",
+            executionMode = com.vesper.assistant.core.config.ExecutionMode.BG
+        )
+        val intent = store.attachToIntent(android.content.Intent(), saved)
+        val extracted = store.extractFromIntent(context, intent)
+        assertTrue(extracted != null)
+        assertEquals(saved.id, extracted?.id)
+        assertTrue(store.shouldConsume(extracted, nowMs = saved.createdAtMs + 10_000L))
+        assertFalse(store.shouldConsume(extracted, nowMs = saved.createdAtMs + com.vesper.assistant.core.phone_control.PendingBackgroundCommand.TTL_MS + 1L))
+
+        store.markConsumed(context, saved.id)
+        assertEquals(null, store.extractFromIntent(context, intent))
+        assertFalse(store.shouldConsume(store.load(context), nowMs = saved.createdAtMs + 1_000L))
+    }
+
+    @Test
+    fun `v23 brightness and volume reject out of range values strictly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bHigh = com.vesper.assistant.core.phone_control.PhoneControlTools.setBrightness(context, 150)
+        assertFalse(bHigh.success)
+        assertFalse(bHigh.verified)
+        val bLow = com.vesper.assistant.core.phone_control.PhoneControlTools.setBrightness(context, -20)
+        assertFalse(bLow.success)
+        assertFalse(bLow.verified)
+        val vHigh = com.vesper.assistant.core.phone_control.PhoneControlTools.setVolume(context, "media", 150)
+        assertFalse(vHigh.success)
+        assertFalse(vHigh.verified)
+        val vLow = com.vesper.assistant.core.phone_control.PhoneControlTools.setVolume(context, "media", -10)
+        assertFalse(vLow.success)
+        assertFalse(vLow.verified)
+
+        val geminiTools = VesperToolRegistry.toGeminiToolsArray()
+        val forbidden = VesperToolRegistry.findForbiddenGeminiSchemaKeys(geminiTools)
+        assertTrue("Expected zero forbidden Gemini schema keys with 24 tools, found: $forbidden", forbidden.isEmpty())
     }
 }

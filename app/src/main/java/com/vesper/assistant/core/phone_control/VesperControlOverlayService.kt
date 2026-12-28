@@ -908,12 +908,15 @@ class VesperControlOverlayService : Service() {
                 }
                 nm.createNotificationChannel(channel)
             }
+            val cmdId = runIntent.getStringExtra(PendingBackgroundCommandStore.EXTRA_PENDING_COMMAND_ID).orEmpty()
+            val reqCode = if (cmdId.isNotBlank()) (cmdId.hashCode() and 0x7FFFFFFF) else BG_HANDOFF_NOTIFICATION_ID
+            val safeRunIntent = Intent(runIntent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
             val pendingRun = PendingIntent.getActivity(
                 appCtx,
-                4301,
-                runIntent.apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                },
+                reqCode,
+                safeRunIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             val notification = NotificationCompat.Builder(appCtx, BG_HANDOFF_CHANNEL_ID)

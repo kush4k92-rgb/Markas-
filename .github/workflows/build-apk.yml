@@ -150,6 +150,64 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+      - name: Check release signing secrets
+        id: release_check
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected; Release APK build enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not set; skipping signed Release APK build."
+          fi
+
+      - name: Decode release keystore
+        if: steps.release_check.outputs.enabled == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-upload-key.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+          echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed release APK
+        if: steps.release_check.outputs.enabled == 'true'
+        id: build_release
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle :app:assembleRelease --stacktrace --no-daemon
+
+      - name: Upload signed release APK artifact
+        if: steps.release_check.outputs.enabled == 'true' && steps.build_release.outcome == 'success'
+        id: upload_release_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Clean up temporary release keystore
+        if: always() && steps.release_check.outputs.enabled == 'true'
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release-upload-key.jks"
+
       - name: Prepare APK release asset
         id: prepare_asset
         shell: bash
@@ -229,7 +287,15 @@ jobs:
           - This APK is signed only with a temporary debug keystore.
           EOF
 
-          gh release create "$RELEASE_TAG" "$ASSET_PATH" \
+          ASSETS=("$ASSET_PATH")
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ -f "$RELEASE_APK" ] && [ -s "$RELEASE_APK" ]; then
+            RELEASE_SIGNED_PATH="$(dirname "$ASSET_PATH")/${ASSET_NAME%-debug-build-*}-release-build-${GITHUB_RUN_NUMBER}.apk"
+            cp "$RELEASE_APK" "$RELEASE_SIGNED_PATH"
+            ASSETS+=("$RELEASE_SIGNED_PATH")
+          fi
+
+          gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
             --target "$GITHUB_SHA" \
             --title "$RELEASE_TITLE" \
             --notes-file "$NOTES_FILE" \

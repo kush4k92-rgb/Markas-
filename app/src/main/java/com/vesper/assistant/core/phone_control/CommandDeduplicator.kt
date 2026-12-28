@@ -14,9 +14,17 @@ enum class DedupeDecision {
     UPGRADE_TO_MULTI_STEP
 }
 
+enum class LockStatus {
+    IN_FLIGHT,
+    SUCCEEDED,
+    FAILED,
+    CANCELLED
+}
+
 /**
- * Upgradeable 6-second deduplication lock preventing repeat-execution loops between
- * OfflineCommandRouter and live AI toolCalls without ever dropping multi-step goals.
+ * Upgradeable deduplication lock preventing repeat-execution loops between
+ * OfflineCommandRouter and live AI toolCalls without ever dropping multi-step goals
+ * or locking out retries after failures/cancellations.
  */
 class CommandDeduplicator(
     private val windowMs: Long = DEFAULT_WINDOW_MS,
@@ -26,7 +34,8 @@ class CommandDeduplicator(
         val actionType: String,
         val targetApp: String,
         val normalizedGoal: String,
-        val timestampMs: Long
+        val timestampMs: Long,
+        val status: LockStatus = LockStatus.IN_FLIGHT
     )
 
     private val lock = Any()
@@ -49,9 +58,10 @@ class CommandDeduplicator(
         synchronized(lock) {
             purgeExpiredLocked(now)
 
-            // 1. Exact duplicate match within the 6s window
+            // 1. Exact duplicate match within window ONLY when IN_FLIGHT or SUCCEEDED
             val exactDup = recent.any { entry ->
-                entry.actionType == normAction &&
+                (entry.status == LockStatus.IN_FLIGHT || entry.status == LockStatus.SUCCEEDED) &&
+                    entry.actionType == normAction &&
                     entry.targetApp == normApp &&
                     entry.normalizedGoal == normGoal
             }
@@ -59,17 +69,19 @@ class CommandDeduplicator(
 
             // 2. Critical Multi-Step Lock Upgrade Rule:
             // If `open_app("youtube")` ran locally and `automate_app_task("youtube", "play lo-fi")`
-            // arrives within 6s, upgrade the lock instead of blocking it.
+            // arrives within window, upgrade the lock instead of blocking it.
             if (normAction == ACTION_MULTI_STEP && normApp.isNotEmpty()) {
                 val existingOpenIdx = recent.indexOfFirst { entry ->
-                    entry.actionType == ACTION_OPEN_APP && entry.targetApp == normApp
+                    entry.actionType == ACTION_OPEN_APP && entry.targetApp == normApp &&
+                        (entry.status == LockStatus.IN_FLIGHT || entry.status == LockStatus.SUCCEEDED)
                 }
                 if (existingOpenIdx != -1) {
                     recent[existingOpenIdx] = LockEntry(
                         actionType = ACTION_MULTI_STEP,
                         targetApp = normApp,
                         normalizedGoal = normGoal,
-                        timestampMs = now
+                        timestampMs = now,
+                        status = LockStatus.IN_FLIGHT
                     )
                     return DedupeDecision.UPGRADE_TO_MULTI_STEP
                 }
@@ -80,7 +92,8 @@ class CommandDeduplicator(
                     actionType = normAction,
                     targetApp = normApp,
                     normalizedGoal = normGoal,
-                    timestampMs = now
+                    timestampMs = now,
+                    status = LockStatus.IN_FLIGHT
                 )
             )
             return DedupeDecision.ALLOW
@@ -90,7 +103,16 @@ class CommandDeduplicator(
     /**
      * Records a completed local execution (e.g., from OfflineCommandRouter) without blocking.
      */
-    fun recordExecution(actionType: String, targetApp: String, goal: String = "") {
+    fun recordExecution(
+        actionType: String,
+        targetApp: String,
+        goal: String = "",
+        status: LockStatus = LockStatus.SUCCEEDED
+    ) {
+        if (status == LockStatus.FAILED || status == LockStatus.CANCELLED) {
+            releaseLock(actionType, targetApp, goal)
+            return
+        }
         val normAction = normalizeAction(actionType)
         val normApp = normalizeTarget(targetApp)
         val normGoal = normalizeGoal(goal)
@@ -100,7 +122,49 @@ class CommandDeduplicator(
             recent.removeAll {
                 it.actionType == normAction && it.targetApp == normApp && it.normalizedGoal == normGoal
             }
-            recent.add(LockEntry(normAction, normApp, normGoal, now))
+            recent.add(LockEntry(normAction, normApp, normGoal, now, status))
+        }
+    }
+
+    /**
+     * Updates the outcome of a previously acquired lock. FAILED or CANCELLED entries are
+     * removed immediately so the user can retry without waiting for the dedupe window.
+     */
+    fun markOutcome(
+        actionType: String,
+        targetApp: String,
+        goal: String = "",
+        status: LockStatus
+    ) {
+        if (status == LockStatus.FAILED || status == LockStatus.CANCELLED) {
+            releaseLock(actionType, targetApp, goal)
+            return
+        }
+        val normAction = normalizeAction(actionType)
+        val normApp = normalizeTarget(targetApp)
+        val normGoal = normalizeGoal(goal)
+        val now = clockMs()
+        synchronized(lock) {
+            purgeExpiredLocked(now)
+            val idx = recent.indexOfLast {
+                it.actionType == normAction && it.targetApp == normApp && it.normalizedGoal == normGoal
+            }
+            if (idx != -1) {
+                recent[idx] = recent[idx].copy(timestampMs = now, status = status)
+            } else {
+                recent.add(LockEntry(normAction, normApp, normGoal, now, status))
+            }
+        }
+    }
+
+    fun releaseLock(actionType: String, targetApp: String, goal: String = "") {
+        val normAction = normalizeAction(actionType)
+        val normApp = normalizeTarget(targetApp)
+        val normGoal = normalizeGoal(goal)
+        synchronized(lock) {
+            recent.removeAll {
+                it.actionType == normAction && it.targetApp == normApp && it.normalizedGoal == normGoal
+            }
         }
     }
 
@@ -111,7 +175,11 @@ class CommandDeduplicator(
     }
 
     private fun purgeExpiredLocked(nowMs: Long) {
-        recent.removeAll { nowMs - it.timestampMs > windowMs }
+        recent.removeAll {
+            it.status == LockStatus.FAILED ||
+                it.status == LockStatus.CANCELLED ||
+                nowMs - it.timestampMs > windowMs
+        }
     }
 
     companion object {

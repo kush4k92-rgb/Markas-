@@ -87,6 +87,20 @@
 -keep class com.vesper.assistant.core.triggers.VesperVoiceInteractionService { *; }
 -keep class com.vesper.assistant.core.triggers.VesperVoiceInteractionSessionService { *; }
 -keep class com.vesper.assistant.core.triggers.VesperRecognitionService { *; }
+-keep class com.vesper.assistant.core.phone_control.PhotoCameraTools { *; }
+-keep class com.vesper.assistant.core.phone_control.PendingBackgroundCommandStore { *; }
+-keep class com.vesper.assistant.core.phone_control.PendingBackgroundCommand { *; }
+-keep class com.vesper.assistant.core.phone_control.CommandDeduplicator$LockStatus { *; }
+-keep class com.vesper.assistant.core.phone_control.AppLookupResult { *; }
+-keep class com.vesper.assistant.core.phone_control.AppLookupResult$* { *; }
+-keep class com.vesper.assistant.core.phone_control.ParsedPhotoCommand { *; }
+-keep class com.vesper.assistant.core.phone_control.ParsedPhotoCommand$* { *; }
+-keep class com.vesper.assistant.core.phone_control.OfflineCommandRouter$ParsedPhotoCommand { *; }
+-keep class com.vesper.assistant.core.phone_control.OfflineCommandRouter$ParsedPhotoCommand$* { *; }
+-keep class com.vesper.assistant.core.phone_control.OfflineRouteResult { *; }
+-keep class com.vesper.assistant.core.phone_control.ToolExecutionResult { *; }
+-keep class com.vesper.assistant.core.phone_control.MultiStepParts { *; }
+-keep class com.vesper.assistant.core.phone_control.PendingAppChoice { *; }
 
 # Keep enums cleanly for valueOf/values lookups
 -keepclassmembers enum * {

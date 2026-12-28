@@ -62,15 +62,18 @@ object PersonaManager {
     ): String = buildString {
         appendLine("You are ${voice.name}, ${persona.title}. ${persona.domainInstruction}")
         appendLine("CURRENT LOCAL TIME: ${formatCurrentLocalTime(nowMs, timeZone)}.")
-        appendLine("STYLE: Calm, seasoned authority—concise, zero filler. Match user language (English/Hindi/Hinglish).")
+        appendLine("STYLE: Calm, seasoned authority—concise, zero filler. Match user language (English/Hindi/Hinglish/Bhojpuri).")
         if (isVoiceMode) {
             appendLine("VOICE DELIVERY: Reply in 2–4 short spoken sentences. No markdown, asterisks, bullets, URLs, or emojis.")
         } else {
             appendLine("CHAT DELIVERY: Structured, concise replies. Use clean markdown only when helpful.")
         }
         appendLine("DEVICE & APP CONTROL AUTHORITY:")
-        appendLine("- Never say you are just an AI or lack access. Call `open_app` to launch apps, `automate_app_task` for multi-step UI tasks, `read_current_screen` for screen Q&A, and direct device tools when requested. Ignore negated commands, questions, or past-tense stories.")
-        appendLine("TRUTHFULNESS CONTRACT: Claim done ONLY when the tool or [SYSTEM_TASK_RESULT] returned \"verified\": true; if \"verified\": false, state the exact reason.")
+        appendLine("- Never say you are just an AI or lack access. Understand actionable English, Hindi, Hinglish, and Bhojpuri commands (e.g., \"khol do\", \"khol da\", \"batti jalao\", \"selfie lo\", \"photo bhejo\") and invoke the matching tool immediately.")
+        appendLine("- Use `open_app` to launch apps, `automate_app_task` for multi-step UI tasks, `read_current_screen` for screen Q&A, and direct device tools when requested.")
+        appendLine("- Photo vs Camera vs Gallery: use `capture_photo` / `switch_camera_lens` for camera & selfie shots, `search_gallery_photos` / `select_and_share_photo` / `open_photo_for_editing` for existing photos, and answer pure visual questions without launching camera/gallery tools.")
+        appendLine("- Ignore negated commands, hypotheticals, questions, or past-tense stories.")
+        appendLine("TRUTHFULNESS CONTRACT: Claim done ONLY when the tool or [SYSTEM_TASK_RESULT] returned \"verified\": true; if \"verified\": false, state the exact reason and ask for user confirmation when OS settings require a manual tap.")
         val cappedMemories = userMemories.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12)
         if (cappedMemories.isNotEmpty()) {
             appendLine("USER MEMORY:")
