@@ -450,13 +450,14 @@ class PhoneControlOrchestrator private constructor(
                     speakerOn = speakerOn,
                     onAutomationPauseChanged = onAutomationPauseChanged
                 )
-                ToolCallResult(request.callId, request.name, true, outcome.responseText, outcome.needsPermissionsShortcut)
+                val ok = isOutcomeStrictlyVerified(outcome)
+                ToolCallResult(request.callId, request.name, ok, outcome.responseText, outcome.needsPermissionsShortcut, verified = ok)
             }
             "send_sms" -> {
                 val query = args.optString("contact_or_number").trim()
                 val message = args.optString("message").trim()
                 if (message.isEmpty()) {
-                    return ToolCallResult(request.callId, request.name, false, "SMS message body cannot be empty.")
+                    return ToolCallResult(request.callId, request.name, false, "SMS message body cannot be empty.", verified = false)
                 }
                 val outcome = startContactTaskWithDisambiguation(
                     taskType = PendingTaskType.SMS,
@@ -465,7 +466,8 @@ class PhoneControlOrchestrator private constructor(
                     speakerOn = false,
                     onAutomationPauseChanged = onAutomationPauseChanged
                 )
-                ToolCallResult(request.callId, request.name, true, outcome.responseText, outcome.needsPermissionsShortcut)
+                val ok = isOutcomeStrictlyVerified(outcome)
+                ToolCallResult(request.callId, request.name, ok, outcome.responseText, outcome.needsPermissionsShortcut, verified = ok)
             }
             "open_whatsapp_chat" -> {
                 val query = args.optString("contact_or_number").trim()
@@ -477,26 +479,27 @@ class PhoneControlOrchestrator private constructor(
                     speakerOn = false,
                     onAutomationPauseChanged = onAutomationPauseChanged
                 )
-                ToolCallResult(request.callId, request.name, true, outcome.responseText, outcome.needsPermissionsShortcut)
+                val ok = isOutcomeStrictlyVerified(outcome)
+                ToolCallResult(request.callId, request.name, ok, outcome.responseText, outcome.needsPermissionsShortcut, verified = ok)
             }
             "set_brightness" -> {
                 val pct = args.optInt("percent", 50)
                 val res = PhoneControlTools.setBrightness(appContext, pct)
-                recordTrace(0, "tool:set_brightness", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:set_brightness", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "toggle_auto_rotate" -> {
                 val enabled = args.optBoolean("enabled", true)
                 val res = PhoneControlTools.toggleAutoRotate(appContext, enabled)
-                recordTrace(0, "tool:toggle_auto_rotate", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:toggle_auto_rotate", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "set_volume" -> {
                 val stream = args.optString("stream", "media")
                 val pct = args.optInt("percent", 50)
                 val res = PhoneControlTools.setVolume(appContext, stream, pct)
-                recordTrace(0, "tool:set_volume", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:set_volume", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "media_control" -> {
                 val actionStr = args.optString("action", "play_pause").lowercase(Locale.ROOT)
@@ -511,35 +514,35 @@ class PhoneControlOrchestrator private constructor(
                     onMediaPlaybackStarted()
                 }
                 val res = PhoneControlTools.mediaControl(appContext, action)
-                recordTrace(0, "tool:media_control", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message)
+                recordTrace(0, "tool:media_control", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, verified = res.verified)
             }
             "toggle_flashlight" -> {
                 val enabled = args.optBoolean("enabled", true)
                 val res = PhoneControlTools.toggleFlashlight(appContext, enabled)
-                recordTrace(0, "tool:toggle_flashlight", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:toggle_flashlight", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "set_dnd_mode" -> {
                 val mode = args.optString("mode", "dnd")
                 val res = PhoneControlTools.setDndMode(appContext, mode)
-                recordTrace(0, "tool:set_dnd_mode", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:set_dnd_mode", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "set_alarm" -> {
                 val hour = args.optInt("hour", 7)
                 val minute = args.optInt("minute", 0)
                 val label = args.optString("label", "")
                 val res = PhoneControlTools.setAlarm(appContext, hour, minute, label)
-                recordTrace(0, "tool:set_alarm", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message)
+                recordTrace(0, "tool:set_alarm", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, verified = res.verified)
             }
             "set_timer" -> {
                 val seconds = args.optInt("seconds", 60)
                 val label = args.optString("label", "")
                 val res = PhoneControlTools.setTimer(appContext, seconds, label)
-                recordTrace(0, "tool:set_timer", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message)
+                recordTrace(0, "tool:set_timer", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, verified = res.verified)
             }
             "toggle_connectivity" -> {
                 val target = when (args.optString("target").lowercase(Locale.ROOT)) {
@@ -551,27 +554,28 @@ class PhoneControlOrchestrator private constructor(
                 }
                 val turnOn = if (args.has("enabled")) args.optBoolean("enabled") else null
                 val res = PhoneControlTools.toggleConnectivity(appContext, target, turnOn)
-                recordTrace(0, "tool:toggle_connectivity", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:toggle_connectivity", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "read_notifications" -> {
                 val filter = args.optString("app_filter").takeIf { it.isNotBlank() }
                 val res = PhoneControlTools.getActiveNotifications(appContext, filter)
-                recordTrace(0, "tool:read_notifications", if (res.success) "Read notifications." else res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:read_notifications", if (res.success) "Read notifications." else res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "dismiss_notification" -> {
                 val id = args.optString("id").trim()
                 val res = PhoneControlTools.dismissNotificationById(appContext, id)
-                recordTrace(0, "tool:dismiss_notification", res.message, res.success)
-                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null)
+                recordTrace(0, "tool:dismiss_notification", res.message, res.verified)
+                ToolCallResult(request.callId, request.name, res.success, res.message, res.missingPermission != null, verified = res.verified)
             }
             "reply_notification" -> {
                 val id = args.optString("id").trim()
                 val text = args.optString("text").trim()
                 if (id.isEmpty() || text.isEmpty()) {
-                    return ToolCallResult(request.callId, request.name, false, "Notification id and reply text are required.")
+                    return ToolCallResult(request.callId, request.name, false, "Notification id and reply text are required.", verified = false)
                 }
+                var replyVerified = false
                 val outcome = runWithSingleFlight("reply_notification") {
                     _state.value = AutomationState.AWAITING_CONFIRMATION
                     refreshDiagnostics()
@@ -582,14 +586,22 @@ class PhoneControlOrchestrator private constructor(
                         timeoutMs = CONFIRMATION_TIMEOUT_MS
                     )
                     val res = if (!allowed) {
-                        ToolExecutionResult(false, "Reply cancelled or timed out.")
+                        ToolExecutionResult(false, "Reply cancelled or timed out.", verified = false)
                     } else {
                         PhoneControlTools.replyNotificationById(appContext, id, text)
                     }
-                    recordTrace(0, "tool:reply_notification", res.message, res.success)
+                    replyVerified = res.verified
+                    recordTrace(0, "tool:reply_notification", res.message, res.verified)
                     PhoneControlOutcome(true, res.message, res.missingPermission != null)
                 }
-                ToolCallResult(request.callId, request.name, outcome.handled && !outcome.needsPermissionsShortcut, outcome.responseText, outcome.needsPermissionsShortcut)
+                ToolCallResult(
+                    request.callId,
+                    request.name,
+                    replyVerified,
+                    outcome.responseText,
+                    outcome.needsPermissionsShortcut,
+                    verified = replyVerified
+                )
             }
             "capture_photo" -> {
                 val lens = args.optString("lens", "back")
@@ -1014,7 +1026,8 @@ class PhoneControlOrchestrator private constructor(
                 "failed", "couldn't", "could not", "unable", "locked", "stopped",
                 "cancelled", "canceled", "timed out", "timeout", "blocked",
                 "error", "not found", "disconnected", "permission is off", "handover",
-                "please confirm", "please toggle", "please unlock", "manual"
+                "please confirm", "please toggle", "please unlock", "please tap", "manual",
+                "multiple contacts", "which one", "invalid phone"
             )
             return failureMarkers.none { msg.contains(it) }
         }

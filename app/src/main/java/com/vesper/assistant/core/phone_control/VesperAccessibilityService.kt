@@ -772,7 +772,7 @@ class VesperAccessibilityService : AccessibilityService() {
 
         // Tier 2: Clipboard paste fallback with save & restore
         if (!verified) {
-            verified = pasteWithClipboardRestore(target, text)
+            verified = pasteWithClipboardRestore(target, text, inputRect)
         }
 
         if (!verified) return false
@@ -802,7 +802,11 @@ class VesperAccessibilityService : AccessibilityService() {
         return sameRectNode?.text?.toString().orEmpty()
     }
 
-    private suspend fun pasteWithClipboardRestore(target: AccessibilityNodeInfo, text: String): Boolean {
+    private suspend fun pasteWithClipboardRestore(
+        target: AccessibilityNodeInfo,
+        text: String,
+        inputRect: Rect
+    ): Boolean {
         return try {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val previousClip = try {
@@ -814,14 +818,22 @@ class VesperAccessibilityService : AccessibilityService() {
             delay(80L)
             val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             delay(180L)
-            // Restore previous clipboard cleanly
+            val updated = refreshNodeText(target, inputRect)
+            val verified = pasted && (
+                text.isEmpty() ||
+                    updated.contains(text.take(8), ignoreCase = true) ||
+                    updated.equals(text, ignoreCase = true)
+                )
+            // Restore previous clipboard cleanly (or clear on API 28+ if empty previously)
             try {
                 if (previousClip != null) {
                     clipboard.setPrimaryClip(previousClip)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
                 }
             } catch (_: Exception) {
             }
-            pasted
+            verified
         } catch (_: Exception) {
             false
         }

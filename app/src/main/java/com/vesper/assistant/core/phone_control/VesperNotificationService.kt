@@ -229,8 +229,11 @@ class VesperNotificationService : NotificationListenerService() {
 
         fun isServiceActive(): Boolean = instance != null && _isConnected.value
 
-        fun readNotifications(appFilter: String? = null): List<NotificationSnapshot> {
-            val list = _notifications.value
+        fun readNotifications(
+            appFilter: String? = null,
+            isPackageBlocked: (String) -> Boolean = { false }
+        ): List<NotificationSnapshot> {
+            val list = _notifications.value.filterNot { isPackageBlocked(it.packageName) }
             val q = appFilter?.trim().orEmpty()
             return if (q.isEmpty()) list
             else list.filter {
@@ -244,10 +247,14 @@ class VesperNotificationService : NotificationListenerService() {
             return instance?.replyInternal(id, text) ?: false
         }
 
-        fun findLatestReplyable(appOrSenderQuery: String): NotificationSnapshot? {
+        fun findLatestReplyable(
+            appOrSenderQuery: String,
+            isPackageBlocked: (String) -> Boolean = { false }
+        ): NotificationSnapshot? {
             val q = appOrSenderQuery.trim()
-            if (q.isEmpty()) return _notifications.value.firstOrNull { it.canReply }
-            return _notifications.value.firstOrNull {
+            val allowed = _notifications.value.filterNot { isPackageBlocked(it.packageName) }
+            if (q.isEmpty()) return allowed.firstOrNull { it.canReply }
+            return allowed.firstOrNull {
                 it.canReply && (
                     it.sender.contains(q, ignoreCase = true) ||
                         it.appName.contains(q, ignoreCase = true) ||

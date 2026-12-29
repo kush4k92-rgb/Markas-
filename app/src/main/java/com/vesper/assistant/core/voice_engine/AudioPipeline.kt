@@ -93,7 +93,10 @@ class AudioPipeline(
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        if (minRecordBuffer <= 0) return false
+        if (minRecordBuffer <= 0) {
+            restoreAudioMode()
+            return false
+        }
 
         val recordBufferSize = maxOf(minRecordBuffer * 2, inputSampleRate / 5 * 2)
         val recorder = try {
@@ -106,11 +109,13 @@ class AudioPipeline(
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize AudioRecord", e)
+            restoreAudioMode()
             return false
         }
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
+            restoreAudioMode()
             return false
         }
         audioRecord = recorder

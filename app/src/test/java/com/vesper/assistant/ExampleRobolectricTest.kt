@@ -677,4 +677,71 @@ class ExampleRobolectricTest {
         val forbidden = VesperToolRegistry.findForbiddenGeminiSchemaKeys(geminiTools)
         assertTrue("Expected zero forbidden Gemini schema keys with 24 tools, found: $forbidden", forbidden.isEmpty())
     }
+
+    @Test
+    fun `audit fixes preserve mute lock truthful verified unicode memories and exact listener match`() {
+        // 1. Mute Lock must survive failover/reconnect (resetCallState=false) and only reset on full end
+        assertFalse(com.vesper.assistant.core.voice_engine.VoiceSessionController.shouldResetMuteOnStop(false))
+        assertTrue(com.vesper.assistant.core.voice_engine.VoiceSessionController.shouldResetMuteOnStop(true))
+
+        // 2. ToolCallResult carries explicit verified flag independently of success
+        val unverified = ToolCallResult("c1", "open_whatsapp_chat", success = true, resultText = "Multiple contacts", verified = false)
+        assertFalse(unverified.verified)
+        val defaultVerified = ToolCallResult("c2", "set_volume", success = false, resultText = "Failed")
+        assertFalse(defaultVerified.verified)
+
+        // 3. Strict verification treats disambiguation / prompt / invalid outcomes as unverified
+        assertFalse(
+            com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(
+                com.vesper.assistant.core.phone_control.PhoneControlOutcome(true, "I found multiple contacts for \"Rahul\". Which one should I call?")
+            )
+        )
+        assertFalse(
+            com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(
+                com.vesper.assistant.core.phone_control.PhoneControlOutcome(true, "Opened Bluetooth prompt — please tap Allow on screen.")
+            )
+        )
+        assertTrue(
+            com.vesper.assistant.core.phone_control.PhoneControlOrchestrator.isOutcomeStrictlyVerified(
+                com.vesper.assistant.core.phone_control.PhoneControlOutcome(true, "Opened WhatsApp chat for Rahul.")
+            )
+        )
+
+        // 4. MemoryRepository preserves Devanagari/Hindi characters in normalization & prompt cap
+        val hindiKey = com.vesper.assistant.core.memory.MemoryRepository.normalizeKey("मेरा नाम राहुल है!")
+        assertTrue("Expected Devanagari memory key to remain non-empty", hindiKey.isNotEmpty())
+        val capped = com.vesper.assistant.core.memory.MemoryRepository.capForPrompt(
+            listOf("मेरा नाम राहुल है", "मेरा नाम राहुल है!", "Prefers concise English")
+        )
+        assertEquals(2, capped.size)
+
+        // 5. PermissionManager rejects substring spoof packages for notification listener
+        val flat = "com.vesper.assistant/com.vesper.assistant.core.phone_control.VesperNotificationService"
+        val short = "com.vesper.assistant/.core.phone_control.VesperNotificationService"
+        assertTrue(PermissionManager.matchesNotificationListenerEntry(flat, flat, short))
+        assertTrue(PermissionManager.matchesNotificationListenerEntry(short, flat, short))
+        assertFalse(PermissionManager.matchesNotificationListenerEntry("com.vesper.assistant.evil/.Listener", flat, short))
+        assertFalse(PermissionManager.matchesNotificationListenerEntry("", flat, short))
+
+        // 6. ThirdPartyVoiceEngine TTS fallback aligns with VoicePreviewPlayer
+        assertEquals(
+            listOf("gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview"),
+            com.vesper.assistant.core.voice_engine.ThirdPartyVoiceEngine.GEMINI_TTS_MODELS
+        )
+    }
+
+    @Test
+    fun `audit notification reader respects PrivacyShield filter predicate`() {
+        val blockedSet = setOf("com.phonepe.app", "com.google.android.apps.authenticator2")
+        val filtered = com.vesper.assistant.core.phone_control.VesperNotificationService.readNotifications(
+            appFilter = null,
+            isPackageBlocked = { it in blockedSet }
+        )
+        assertTrue(filtered.none { it.packageName in blockedSet })
+        val replyCandidate = com.vesper.assistant.core.phone_control.VesperNotificationService.findLatestReplyable(
+            appOrSenderQuery = "PhonePe",
+            isPackageBlocked = { it in blockedSet }
+        )
+        assertEquals(null, replyCandidate)
+    }
 }

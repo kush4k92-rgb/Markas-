@@ -516,27 +516,36 @@ class ThirdPartyVoiceEngine(
                 })
             })
         }
-        val req = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent?key=$encoded")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException(parseError(raw) ?: "Voice synthesis failed (HTTP ${resp.code}).")
+        val payloadStr = payload.toString()
+        var lastError: String? = null
+        for (ttsModel in GEMINI_TTS_MODELS) {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$encoded")
+                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    lastError = parseError(raw) ?: "Voice synthesis failed (HTTP ${resp.code})."
+                    if (resp.code in setOf(400, 404) && ttsModel != GEMINI_TTS_MODELS.last()) {
+                        return@use
+                    }
+                    throw IllegalStateException(lastError)
+                }
+                val dataB64 = JSONObject(raw)
+                    .optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("inlineData")
+                    ?.optString("data")
+                    .orEmpty()
+                if (dataB64.isBlank()) return ByteArray(0)
+                return stripWavHeaderIfPresent(Base64.decode(dataB64, Base64.DEFAULT))
             }
-            val dataB64 = JSONObject(raw)
-                .optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optJSONObject("inlineData")
-                ?.optString("data")
-                .orEmpty()
-            if (dataB64.isBlank()) return ByteArray(0)
-            return stripWavHeaderIfPresent(Base64.decode(dataB64, Base64.DEFAULT))
         }
+        throw IllegalStateException(lastError ?: "Voice synthesis failed.")
     }
 
     private fun extractCompletedSentence(buffer: StringBuilder): String? {
@@ -639,5 +648,9 @@ class ThirdPartyVoiceEngine(
         private const val BARGE_IN_RMS_THRESHOLD = 0.065f
         private const val BARGE_IN_FRAMES_REQUIRED = 4
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        val GEMINI_TTS_MODELS: List<String> = listOf(
+            "gemini-2.5-flash-preview-tts",
+            "gemini-3.1-flash-tts-preview"
+        )
     }
 }

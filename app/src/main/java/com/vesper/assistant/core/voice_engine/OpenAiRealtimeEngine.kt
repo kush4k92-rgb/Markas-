@@ -281,10 +281,10 @@ class OpenAiRealtimeEngine(
                         callbacks?.onToolCall(request) { finalRes ->
                             val statusJson = com.vesper.assistant.core.phone_control.PhoneControlOrchestrator
                                 .buildVerifiedToolPayloadJson(
-                                    status = if (finalRes.success) "completed" else "failed",
-                                    verified = finalRes.success,
+                                    status = if (finalRes.verified) "completed" else "failed",
+                                    verified = finalRes.verified,
                                     summary = finalRes.resultText,
-                                    reason = if (!finalRes.success) finalRes.resultText else ""
+                                    reason = if (!finalRes.verified) finalRes.resultText else ""
                                 )
                             injectSystemTaskResult(statusJson)
                         }
@@ -292,10 +292,10 @@ class OpenAiRealtimeEngine(
                         callbacks?.onToolCall(request) { res ->
                             val statusJson = com.vesper.assistant.core.phone_control.PhoneControlOrchestrator
                                 .buildVerifiedToolPayloadJson(
-                                    status = if (res.success) "completed" else "failed",
-                                    verified = res.success,
+                                    status = if (res.verified) "completed" else "failed",
+                                    verified = res.verified,
                                     summary = res.resultText,
-                                    reason = if (!res.success) res.resultText else ""
+                                    reason = if (!res.verified) res.resultText else ""
                                 )
                             sendFunctionCallOutputOnce(res.callId, statusJson)
                         }

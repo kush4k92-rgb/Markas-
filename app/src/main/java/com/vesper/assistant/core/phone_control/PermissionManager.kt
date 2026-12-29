@@ -254,17 +254,30 @@ object PermissionManager {
     fun isNotificationAccessEnabled(context: Context): Boolean {
         if (VesperNotificationService.isServiceActive()) return true
         return try {
-            val expected = ComponentName(context, VesperNotificationService::class.java).flattenToString()
+            val component = ComponentName(context, VesperNotificationService::class.java)
+            val expected = component.flattenToString()
+            val expectedShort = component.flattenToShortString()
             val flat = Settings.Secure.getString(
                 context.contentResolver,
                 "enabled_notification_listeners"
             ).orEmpty()
             flat.split(':').any {
-                it.equals(expected, ignoreCase = true) || it.contains(context.packageName, ignoreCase = true)
+                matchesNotificationListenerEntry(it, expected, expectedShort)
             }
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun matchesNotificationListenerEntry(
+        entry: String,
+        expectedFlat: String,
+        expectedShort: String
+    ): Boolean {
+        val clean = entry.trim()
+        if (clean.isEmpty()) return false
+        return clean.equals(expectedFlat, ignoreCase = true) ||
+            clean.equals(expectedShort, ignoreCase = true)
     }
 
     fun isUsageAccessEnabled(context: Context): Boolean = try {

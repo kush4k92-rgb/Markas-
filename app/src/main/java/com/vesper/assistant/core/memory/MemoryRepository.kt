@@ -137,7 +137,7 @@ class MemoryRepository(
             raw.trim().replace(Regex("\\s+"), " ").take(MAX_ENTRY_LENGTH)
 
         fun normalizeKey(raw: String): String =
-            normalizeText(raw).lowercase().replace(Regex("[^a-z0-9\\s]"), "").trim()
+            normalizeText(raw).lowercase().replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), "").trim()
 
         fun capForPrompt(items: List<String>, limit: Int = MAX_PROMPT_MEMORIES): List<String> {
             val seen = HashSet<String>()

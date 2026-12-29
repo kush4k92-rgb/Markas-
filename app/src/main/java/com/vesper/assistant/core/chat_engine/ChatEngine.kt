@@ -208,7 +208,7 @@ class ChatEngine {
                     }
                     return@flow
                 } catch (e: SocketTimeoutException) {
-                    lastError = IllegalStateException("Request timed out after 20 seconds. Tap Retry to try again.")
+                    lastError = IllegalStateException("Request timed out after $effectiveTimeout seconds. Tap Retry to try again.")
                     if (!emittedAnything && attempt < maxAttemptsForModel) {
                         delay(500)
                         continue

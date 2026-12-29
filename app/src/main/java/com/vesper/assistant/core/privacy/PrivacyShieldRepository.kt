@@ -26,6 +26,9 @@ class PrivacyShieldRepository private constructor(context: Context) {
     private val _protectedPackages = MutableStateFlow(loadProtectedPackages())
     val protectedPackages: StateFlow<Set<String>> = _protectedPackages.asStateFlow()
 
+    @Volatile
+    private var explicitlyAllowedCache: Set<String> = loadExplicitlyAllowed()
+
     private fun loadProtectedPackages(): Set<String> {
         val raw = prefs.getString(KEY_PROTECTED_PACKAGES, null)
         if (raw != null) {
@@ -65,7 +68,7 @@ class PrivacyShieldRepository private constructor(context: Context) {
     fun isProtected(packageName: String?): Boolean {
         val pkg = packageName?.trim().orEmpty()
         if (pkg.isEmpty()) return false
-        return pkg in _protectedPackages.value || matchesSensitivePattern(pkg) && pkg !in loadExplicitlyAllowed()
+        return pkg in _protectedPackages.value || (matchesSensitivePattern(pkg) && pkg !in explicitlyAllowedCache)
     }
 
     private fun loadExplicitlyAllowed(): Set<String> {
@@ -82,7 +85,7 @@ class PrivacyShieldRepository private constructor(context: Context) {
         val pkg = packageName.trim()
         if (pkg.isEmpty()) return
         val updated = _protectedPackages.value.toMutableSet()
-        val allowed = loadExplicitlyAllowed().toMutableSet()
+        val allowed = explicitlyAllowedCache.toMutableSet()
         if (protected) {
             updated.add(pkg)
             allowed.remove(pkg)
@@ -94,12 +97,20 @@ class PrivacyShieldRepository private constructor(context: Context) {
         val allowArr = JSONArray()
         allowed.forEach { allowArr.put(it) }
         prefs.edit().putString(KEY_EXPLICIT_ALLOW, allowArr.toString()).apply()
+        explicitlyAllowedCache = allowed
         _protectedPackages.value = updated
     }
 
     fun replaceProtectedPackages(packages: Set<String>) {
         val clean = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         persist(clean)
+        val remainingAllowed = explicitlyAllowedCache.filterNot { it in clean }.toSet()
+        if (remainingAllowed != explicitlyAllowedCache) {
+            val allowArr = JSONArray()
+            remainingAllowed.forEach { allowArr.put(it) }
+            prefs.edit().putString(KEY_EXPLICIT_ALLOW, allowArr.toString()).apply()
+            explicitlyAllowedCache = remainingAllowed
+        }
         _protectedPackages.value = clean
     }
 

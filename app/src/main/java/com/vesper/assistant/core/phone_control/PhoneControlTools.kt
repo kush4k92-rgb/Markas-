@@ -853,7 +853,13 @@ object PhoneControlTools {
             }
         } else if (turnOn == true && !adapter.isEnabled) {
             val launched = launchIntentSafely(context, Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-            if (launched) return ToolExecutionResult(true, "Prompted to turn Bluetooth on.")
+            if (launched) {
+                return ToolExecutionResult(
+                    success = false,
+                    message = "Opened Bluetooth prompt — please tap Allow on screen.",
+                    verified = false
+                )
+            }
         }
 
         val initialEnabled = try { adapter.isEnabled } catch (_: Exception) { null }
@@ -993,9 +999,19 @@ object PhoneControlTools {
                 Settings.System.ACCELEROMETER_ROTATION,
                 if (enabled) 1 else 0
             )
-            ToolExecutionResult(true, if (enabled) "Auto-rotate turned on." else "Auto-rotate turned off.")
+            val actual = Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, -1)
+            val verified = actual == (if (enabled) 1 else 0)
+            ToolExecutionResult(
+                success = verified,
+                message = if (verified) {
+                    if (enabled) "Auto-rotate turned on." else "Auto-rotate turned off."
+                } else {
+                    "Auto-rotate setting could not be updated."
+                },
+                verified = verified
+            )
         } catch (e: Exception) {
-            ToolExecutionResult(false, "Unable to update auto-rotate: ${e.message ?: "error"}")
+            ToolExecutionResult(false, "Unable to update auto-rotate: ${e.message ?: "error"}", verified = false)
         }
     }
 
@@ -1074,26 +1090,31 @@ object PhoneControlTools {
             when (mode.lowercase(Locale.ROOT)) {
                 "dnd", "on", "priority" -> {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
-                    ToolExecutionResult(true, "Do Not Disturb turned on.")
+                    val verified = nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                    ToolExecutionResult(verified, if (verified) "Do Not Disturb turned on." else "Do Not Disturb could not be confirmed.", verified = verified)
                 }
                 "silent", "mute" -> {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
                     audio.ringerMode = AudioManager.RINGER_MODE_SILENT
-                    ToolExecutionResult(true, "Phone switched to silent mode.")
+                    val verified = nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE ||
+                        audio.ringerMode == AudioManager.RINGER_MODE_SILENT
+                    ToolExecutionResult(verified, if (verified) "Phone switched to silent mode." else "Silent mode could not be confirmed.", verified = verified)
                 }
                 "vibrate" -> {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
                     audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE
-                    ToolExecutionResult(true, "Phone switched to vibrate mode.")
+                    val verified = audio.ringerMode == AudioManager.RINGER_MODE_VIBRATE
+                    ToolExecutionResult(verified, if (verified) "Phone switched to vibrate mode." else "Vibrate mode could not be confirmed.", verified = verified)
                 }
                 else -> {
                     nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
                     audio.ringerMode = AudioManager.RINGER_MODE_NORMAL
-                    ToolExecutionResult(true, "Normal ring mode restored.")
+                    val verified = audio.ringerMode == AudioManager.RINGER_MODE_NORMAL
+                    ToolExecutionResult(verified, if (verified) "Normal ring mode restored." else "Normal ring mode could not be confirmed.", verified = verified)
                 }
             }
         } catch (e: Exception) {
-            ToolExecutionResult(false, "Unable to update sound mode: ${e.message ?: "error"}")
+            ToolExecutionResult(false, "Unable to update sound mode: ${e.message ?: "error"}", verified = false)
         }
     }
 
@@ -1167,7 +1188,8 @@ object PhoneControlTools {
                 missingPermission = "Notification Access"
             )
         }
-        val list = VesperNotificationService.readNotifications(appFilter)
+        val shield = com.vesper.assistant.core.privacy.PrivacyShieldRepository.getInstance(context)
+        val list = VesperNotificationService.readNotifications(appFilter) { pkg -> shield.isProtected(pkg) }
         if (list.isEmpty()) {
             val target = appFilter?.takeIf { it.isNotBlank() }?.let { " from $it" }.orEmpty()
             return ToolExecutionResult(true, "No active notifications$target right now.")

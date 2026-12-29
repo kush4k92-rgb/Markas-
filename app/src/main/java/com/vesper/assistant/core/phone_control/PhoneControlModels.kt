@@ -92,7 +92,8 @@ data class ToolCallResult(
     val name: String,
     val success: Boolean,
     val resultText: String,
-    val needsPermissionsShortcut: Boolean = false
+    val needsPermissionsShortcut: Boolean = false,
+    val verified: Boolean = success
 )
 
 /**

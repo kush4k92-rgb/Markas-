@@ -248,7 +248,6 @@ class VesperControlOverlayService : Service() {
             }
 
             val muteBtn = TextView(this).apply {
-                textSize = 11f
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -276,7 +275,7 @@ class VesperControlOverlayService : Service() {
 
             container.addView(dot)
             container.addView(label)
-            if (muteToggleListener != null) {
+            if (muteToggleListener != null || _isMicMuted.value) {
                 container.addView(muteBtn)
             }
             container.addView(stopBtn)

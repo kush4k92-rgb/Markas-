@@ -403,6 +403,7 @@ class VoiceSessionController(
             if (cachedList.isNotEmpty()) {
                 val chosen = ProviderRouter.selectLiveVoiceModel(requestedLiveModel, cachedList)
                 engine.start(engineConfig.copy(model = chosen.modelId, apiVersion = chosen.apiVersion), callbacks)
+                if (_isMuted.value) engine.setMuted(true)
                 if (isPhoneCallPaused) engine.setPhoneCallPaused(true)
             } else {
                 _callState.value = VoiceCallState.Connecting
@@ -417,6 +418,7 @@ class VoiceSessionController(
                     val finalModel = detected?.modelId ?: requestedLiveModel
                     val finalVersion = detected?.apiVersion ?: "v1beta"
                     engine.start(engineConfig.copy(model = finalModel, apiVersion = finalVersion), callbacks)
+                    if (_isMuted.value) engine.setMuted(true)
                     if (isPhoneCallPaused) engine.setPhoneCallPaused(true)
                 }
             }
@@ -424,6 +426,7 @@ class VoiceSessionController(
         }
 
         engine.start(config = engineConfig, callbacks = callbacks)
+        if (_isMuted.value) engine.setMuted(true)
         if (isPhoneCallPaused) engine.setPhoneCallPaused(true)
     }
 
@@ -463,7 +466,10 @@ class VoiceSessionController(
         }
         _inputAmplitude.value = 0f
         _outputAmplitude.value = 0f
-        _isMuted.value = false
+        if (shouldResetMuteOnStop(resetCallState)) {
+            _isMuted.value = false
+            com.vesper.assistant.core.phone_control.VesperControlOverlayService.updateMicMutedState(false)
+        }
         if (resetCallState) {
             _toolsUnavailableWarning.value = null
             _callState.value = VoiceCallState.Idle
@@ -670,5 +676,10 @@ class VoiceSessionController(
         VesperVoiceForegroundService.stop(appContext)
         previewPlayer.release()
         controllerScope.cancel()
+    }
+
+    companion object {
+        /** Manual mute must persist across failover/network reconnects and only reset on full session end. */
+        fun shouldResetMuteOnStop(resetCallState: Boolean): Boolean = resetCallState
     }
 }
